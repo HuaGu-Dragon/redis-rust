@@ -1,6 +1,6 @@
 use anyhow::Context;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 
@@ -20,5 +20,17 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn ping_ping(mut stream: TcpStream) -> anyhow::Result<()> {
-    stream.write_all(b"+PONG\r\n").await.context("Send PONG")
+    let mut buf = [0; 1024];
+    loop {
+        let n = stream
+            .read(&mut buf[..])
+            .await
+            .context("Read content to buffer")?;
+
+        if n == 0 {
+            break Ok(());
+        }
+
+        stream.write_all(b"+PONG\r\n").await.context("Send PONG")?;
+    }
 }
