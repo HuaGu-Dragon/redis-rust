@@ -163,40 +163,37 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                     Ty::String(arg2),
                     Ty::String(arg3),
                     Ty::String(time),
-                ] => {
-                    match com.to_uppercase().as_bytes() {
-                        b"SET" => {
-                            let (tx, rx) = tokio::sync::oneshot::channel();
+                ] => match com.to_uppercase().as_bytes() {
+                    b"SET" => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
 
-                            let field = match arg3.to_uppercase().as_bytes() {
-                                b"EX" => Some(SetField::EX(time.parse().context("parse EX time")?)),
-                                b"PX" => Some(SetField::PX(time.parse().context("parse PX time")?)),
-                                _ => None,
-                            };
+                        let field = match arg3.to_uppercase().as_bytes() {
+                            b"EX" => Some(SetField::EX(time.parse().context("parse EX time")?)),
+                            b"PX" => Some(SetField::PX(time.parse().context("parse PX time")?)),
+                            _ => None,
+                        };
 
-                            sender
-                                .send(Command::SET {
-                                    k: arg1.to_string(),
-                                    v: arg2.to_string(),
-                                    field,
-                                    sender: tx,
-                                })
-                                .await
-                                .context("Send GET request")?;
+                        sender
+                            .send(Command::SET {
+                                k: arg1.to_string(),
+                                v: arg2.to_string(),
+                                field,
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send GET request")?;
 
-                            let result = rx.await.context("Receive SET result")?;
+                        let result = rx.await.context("Receive SET result")?;
 
-                            if result.is_ok() {
-                                stream.write_all("+OK\r\n".as_bytes()).await
-                            } else {
-                                stream.write_all("$-1\r\n".as_bytes()).await
-                            }
-                            .context("Send Get result")?;
+                        if result.is_ok() {
+                            stream.write_all("+OK\r\n".as_bytes()).await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
                         }
-                        _ => todo!(),
+                        .context("Send Get result")?;
                     }
-                    todo!()
-                }
+                    _ => todo!(),
+                },
                 _ => todo!(),
             },
             _ => todo!(),
