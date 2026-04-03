@@ -7,3 +7,15 @@ pub enum Ty<'a> {
     String(&'a str),
     Array(Vec<Ty<'a>>),
 }
+
+pub enum Command {
+    GET {
+        arg: String,
+        sender: tokio::sync::oneshot::Sender<anyhow::Result<String>>,
+    },
+    SET {
+        k: String,
+        v: String,
+        sender: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+    },
+}
