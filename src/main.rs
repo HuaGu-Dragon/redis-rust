@@ -162,15 +162,15 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                     Ty::String(arg1),
                     Ty::String(arg2),
                     Ty::String(arg3),
-                    Ty::PositiveInteger(time),
+                    Ty::String(time),
                 ] => {
                     match com.to_uppercase().as_bytes() {
                         b"SET" => {
                             let (tx, rx) = tokio::sync::oneshot::channel();
 
                             let field = match arg3.to_uppercase().as_bytes() {
-                                b"EX" => Some(SetField::EX(*time)),
-                                b"PX" => Some(SetField::PX(*time)),
+                                b"EX" => Some(SetField::EX(time.parse().context("parse EX time")?)),
+                                b"PX" => Some(SetField::PX(time.parse().context("parse PX time")?)),
                                 _ => None,
                             };
 
