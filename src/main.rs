@@ -4,6 +4,11 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
+use crate::command::Ty;
+
+mod command;
+mod resp;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Logs from your program will appear here!");
@@ -31,6 +36,24 @@ async fn ping_ping(mut stream: TcpStream) -> anyhow::Result<()> {
             break Ok(());
         }
 
-        stream.write_all(b"+PONG\r\n").await.context("Send PONG")?;
+        let ty = resp::de::from_str(std::str::from_utf8(&buf[..n]).context("")?)
+            .context("Parse resp")?;
+
+        match ty {
+            Ty::String(s) => match s.as_bytes() {
+                b"PING" => stream.write_all(b"+PONG\r\n").await.context("Send PONG")?,
+                _ => todo!(),
+            },
+            Ty::Array(items) => match items.as_slice() {
+                [Ty::String(com), Ty::String(txt)] => match com.as_bytes() {
+                    b"ECHO" => stream
+                        .write_all(format!("+{}\r\n", txt).as_bytes())
+                        .await
+                        .context("Send echo")?,
+                    _ => todo!(),
+                },
+                _ => todo!(),
+            },
+        }
     }
 }
