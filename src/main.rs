@@ -47,7 +47,7 @@ async fn ping_ping(mut stream: TcpStream) -> anyhow::Result<()> {
             Ty::Array(items) => match items.as_slice() {
                 [Ty::String(com), Ty::String(txt)] => match com.as_bytes() {
                     b"ECHO" => stream
-                        .write_all(format!("+{}\r\n", txt).as_bytes())
+                        .write_all(format!("${}\r\n{}\r\n", txt.len(), txt).as_bytes())
                         .await
                         .context("Send echo")?,
                     _ => todo!(),
