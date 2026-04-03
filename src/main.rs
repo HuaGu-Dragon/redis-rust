@@ -36,15 +36,21 @@ async fn ping_ping(mut stream: TcpStream) -> anyhow::Result<()> {
             break Ok(());
         }
 
-        let ty = resp::de::from_str(std::str::from_utf8(&buf[..n]).context("")?)
-            .context("Parse resp")?;
+        let ty = resp::de::from_str(
+            std::str::from_utf8(&buf[..n]).context("Parse raw u8 array into utf8")?,
+        )
+        .context("Parse resp")?;
 
         match ty {
-            Ty::String(s) => match s.as_bytes() {
+            Ty::String(s) => match s.to_uppercase().as_bytes() {
                 b"PING" => stream.write_all(b"+PONG\r\n").await.context("Send PONG")?,
                 _ => todo!(),
             },
             Ty::Array(items) => match items.as_slice() {
+                [Ty::String(com)] => match com.to_uppercase().as_bytes() {
+                    b"PING" => stream.write_all(b"+PONG\r\n").await.context("Send PONG")?,
+                    _ => todo!(),
+                },
                 [Ty::String(com), Ty::String(txt)] => match com.as_bytes() {
                     b"ECHO" => stream
                         .write_all(format!("${}\r\n{}\r\n", txt.len(), txt).as_bytes())
