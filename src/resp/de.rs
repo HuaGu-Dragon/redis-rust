@@ -108,6 +108,8 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         match self.peek_char()? {
             '+' | '$' => self.deserialize_str(visitor),
             '*' => self.deserialize_seq(visitor),
+            // ([+|-]<number>\r\n
+            ':' => self.deserialize_u64(visitor),
             _ => Err(Error::Syntax),
         }
     }
@@ -172,7 +174,12 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
     where
         V: de::Visitor<'de>,
     {
-        todo!()
+        assert_eq!(self.next_char()?, ':');
+        if self.peek_char()? == '+' {
+            self.next_char()?;
+        }
+
+        visitor.visit_u64(self.parse_unsigned()?)
     }
 
     fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value>
@@ -397,6 +404,7 @@ fn test_enum() {
     enum E<'a> {
         #[serde(borrow)]
         String(&'a str),
+        PositiveInteger(usize),
         Array(Vec<E<'a>>),
     }
 
@@ -414,6 +422,14 @@ fn test_enum() {
 
     let j = "*0\r\n";
     let expected = E::Array(Vec::new());
+    assert_eq!(expected, from_str(j).unwrap());
+
+    let j = ":0\r\n";
+    let expected = E::PositiveInteger(0);
+    assert_eq!(expected, from_str(j).unwrap());
+
+    let j = ":1000\r\n";
+    let expected = E::PositiveInteger(1000);
     assert_eq!(expected, from_str(j).unwrap());
 
     let j = "*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n";

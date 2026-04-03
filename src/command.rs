@@ -5,6 +5,7 @@ use serde::Deserialize;
 pub enum Ty<'a> {
     #[serde(borrow)]
     String(&'a str),
+    PositiveInteger(usize),
     Array(Vec<Ty<'a>>),
 }
 
@@ -16,6 +17,12 @@ pub enum Command {
     SET {
         k: String,
         v: String,
+        field: Option<SetField>,
         sender: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
     },
+}
+
+pub enum SetField {
+    EX(usize),
+    PX(usize),
 }

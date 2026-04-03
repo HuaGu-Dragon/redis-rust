@@ -1,4 +1,7 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, anyhow};
 use tokio::{
@@ -7,9 +10,13 @@ use tokio::{
     sync::mpsc::Sender,
 };
 
-use crate::command::{Command, Ty};
+use crate::{
+    command::{Command, SetField, Ty},
+    db::DbValue,
+};
 
 mod command;
+mod db;
 mod resp;
 
 #[tokio::main]
@@ -23,15 +30,39 @@ async fn main() -> anyhow::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
 
     tokio::spawn(async move {
-        let mut cache: HashMap<String, String> = HashMap::new();
+        let mut cache: HashMap<String, DbValue> = HashMap::new();
         while let Some(ty) = rx.recv().await {
             match ty {
                 Command::GET { arg, sender } => match cache.get(&arg) {
-                    Some(s) => sender.send(Ok(s.to_string())).expect("the receiver drop"),
+                    Some(s) => {
+                        if let Some(expiry) = &s.expiry
+                            && expiry <= &Instant::now()
+                        {
+                            cache.remove(&arg);
+                            sender.send(Err(anyhow!(""))).expect("the receiver drop");
+                        } else {
+                            sender.send(Ok(s.value.clone())).expect("the receiver drop");
+                        }
+                    }
                     None => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
-                Command::SET { k, v, sender } => {
-                    cache.insert(k, v);
+                Command::SET {
+                    k,
+                    v,
+                    field,
+                    sender,
+                } => {
+                    let expiry = match field {
+                        Some(SetField::EX(sec)) => {
+                            Some(Instant::now() + Duration::from_secs(sec as u64))
+                        }
+                        Some(SetField::PX(millis)) => {
+                            Some(Instant::now() + Duration::from_millis(millis as u64))
+                        }
+                        None => None,
+                    };
+
+                    cache.insert(k, DbValue { value: v, expiry });
                     sender.send(Ok(())).expect("the receiver drop");
                 }
             };
@@ -108,6 +139,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                                 .send(Command::SET {
                                     k: arg1.to_string(),
                                     v: arg2.to_string(),
+                                    field: None,
                                     sender: tx,
                                 })
                                 .await
@@ -115,7 +147,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                             let result = rx.await.context("Receive SET result")?;
 
-                            if let Ok(s) = result {
+                            if result.is_ok() {
                                 stream.write_all("+OK\r\n".as_bytes()).await
                             } else {
                                 stream.write_all("$-1\r\n".as_bytes()).await
@@ -125,8 +157,49 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         _ => todo!(),
                     }
                 }
+                [
+                    Ty::String(com),
+                    Ty::String(arg1),
+                    Ty::String(arg2),
+                    Ty::String(arg3),
+                    Ty::PositiveInteger(time),
+                ] => {
+                    match com.to_uppercase().as_bytes() {
+                        b"SET" => {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+
+                            let field = match arg3.to_uppercase().as_bytes() {
+                                b"EX" => Some(SetField::EX(*time)),
+                                b"PX" => Some(SetField::PX(*time)),
+                                _ => None,
+                            };
+
+                            sender
+                                .send(Command::SET {
+                                    k: arg1.to_string(),
+                                    v: arg2.to_string(),
+                                    field,
+                                    sender: tx,
+                                })
+                                .await
+                                .context("Send GET request")?;
+
+                            let result = rx.await.context("Receive SET result")?;
+
+                            if result.is_ok() {
+                                stream.write_all("+OK\r\n".as_bytes()).await
+                            } else {
+                                stream.write_all("$-1\r\n".as_bytes()).await
+                            }
+                            .context("Send Get result")?;
+                        }
+                        _ => todo!(),
+                    }
+                    todo!()
+                }
                 _ => todo!(),
             },
+            _ => todo!(),
         }
     }
 }
