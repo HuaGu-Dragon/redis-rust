@@ -1,24 +1,29 @@
 use serde::Deserialize;
+use tokio::sync::oneshot::Sender;
 
 #[derive(Deserialize, PartialEq, Debug)]
 #[serde(untagged)]
 pub enum Ty<'a> {
     #[serde(borrow)]
     String(&'a str),
-    PositiveInteger(usize),
     Array(Vec<Ty<'a>>),
 }
 
 pub enum Command {
-    GET {
+    Get {
         arg: String,
-        sender: tokio::sync::oneshot::Sender<anyhow::Result<String>>,
+        sender: Sender<anyhow::Result<String>>,
     },
-    SET {
+    Set {
         k: String,
         v: String,
         field: Option<SetField>,
-        sender: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+        sender: Sender<anyhow::Result<()>>,
+    },
+    RPush {
+        k: String,
+        v: String,
+        sender: Sender<anyhow::Result<u64>>,
     },
 }
 

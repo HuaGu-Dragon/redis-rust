@@ -1,9 +1,20 @@
-use serde::ser;
+use serde::{Serialize, ser};
 
 use crate::resp::error::{Error, Result};
 
 pub struct Serializer {
     output: String,
+}
+
+pub fn to_string<T>(value: &T) -> Result<String>
+where
+    T: Serialize,
+{
+    let mut serializer = Serializer {
+        output: String::new(),
+    };
+    value.serialize(&mut serializer)?;
+    Ok(serializer.output)
 }
 
 impl ser::Serializer for &mut Serializer {
@@ -47,19 +58,21 @@ impl ser::Serializer for &mut Serializer {
     }
 
     fn serialize_u8(self, v: u8) -> Result<Self::Ok> {
-        todo!()
+        self.serialize_u64(u64::from(v))
     }
 
     fn serialize_u16(self, v: u16) -> Result<Self::Ok> {
-        todo!()
+        self.serialize_u64(u64::from(v))
     }
 
     fn serialize_u32(self, v: u32) -> Result<Self::Ok> {
-        todo!()
+        self.serialize_u64(u64::from(v))
     }
 
     fn serialize_u64(self, v: u64) -> Result<Self::Ok> {
-        todo!()
+        // :[<+|->]<value>\r\n
+        self.output += &format!(":{v}\r\n");
+        Ok(())
     }
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok> {
@@ -74,7 +87,7 @@ impl ser::Serializer for &mut Serializer {
         self.serialize_str(&v.to_string())
     }
 
-    fn serialize_str(mut self, v: &str) -> Result<Self::Ok> {
+    fn serialize_str(self, v: &str) -> Result<Self::Ok> {
         self.output += &format!("${}\r\n", v.len());
         self.output += v;
         self.output += "\r\n";
@@ -85,7 +98,7 @@ impl ser::Serializer for &mut Serializer {
         todo!()
     }
 
-    fn serialize_none(mut self) -> Result<Self::Ok> {
+    fn serialize_none(self) -> Result<Self::Ok> {
         self.output += "_\r\n";
         Ok(())
     }
@@ -230,7 +243,7 @@ impl ser::SerializeTupleStruct for &mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeMap for &'a mut Serializer {
+impl ser::SerializeMap for &mut Serializer {
     type Ok = ();
 
     type Error = Error;
@@ -254,7 +267,7 @@ impl<'a> ser::SerializeMap for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeTupleVariant for &'a mut Serializer {
+impl ser::SerializeTupleVariant for &mut Serializer {
     type Ok = ();
 
     type Error = Error;
@@ -303,4 +316,13 @@ impl ser::SerializeStructVariant for &mut Serializer {
     fn end(self) -> Result<Self::Ok> {
         todo!()
     }
+}
+
+#[test]
+fn test_u64() {
+    let expected = ":0\r\n";
+    assert_eq!(to_string(&0u64).unwrap(), expected);
+
+    let expected = ":1000\r\n";
+    assert_eq!(to_string(&1000u64).unwrap(), expected);
 }
