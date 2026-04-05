@@ -81,22 +81,20 @@ async fn main() -> anyhow::Result<()> {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::String(_) => todo!(),
                         DataType::List(ref mut array) => {
-                            array.push_back(v);
-                            sender
-                                .send(Ok(array.len() as u64))
-                                .expect("the receiver drop");
+                            array.extend(v);
+                            sender.send(Ok(array.len())).expect("the receiver drop");
                         }
                     },
                     Entry::Vacant(vacant_entry) => {
-                        let mut array = VecDeque::with_capacity(4);
-                        array.push_back(v);
+                        let array = VecDeque::from(v);
+
+                        // NOTE: we can return 1 here because the element was successfully pushed
+                        sender.send(Ok(array.len())).expect("the receiver drop");
+
                         vacant_entry.insert(DbValue {
                             data: DataType::List(array),
                             expiry: None,
                         });
-
-                        // NOTE: we can return 1 here because the element was successfully pushed
-                        sender.send(Ok(1)).expect("the receiver drop");
                     }
                 },
             };
@@ -128,21 +126,25 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
         .context("Parse resp")?;
 
         match ty {
-            Ty::String(s) => match s.to_uppercase().as_bytes() {
-                b"PING" => stream.write_all(b"+PONG\r\n").await.context("Send PONG")?,
+            Ty::String(s) => match s {
+                ping if ping.eq_ignore_ascii_case("PING") => {
+                    stream.write_all(b"+PONG\r\n").await.context("Send PONG")?
+                }
                 _ => todo!(),
             },
             Ty::Array(items) => match items.as_slice() {
-                [Ty::String(com)] => match com.to_uppercase().as_bytes() {
-                    b"PING" => stream.write_all(b"+PONG\r\n").await.context("Send PONG")?,
+                [Ty::String(com)] => match com {
+                    ping if ping.eq_ignore_ascii_case("PING") => {
+                        stream.write_all(b"+PONG\r\n").await.context("Send PONG")?
+                    }
                     _ => todo!(),
                 },
-                [Ty::String(com), Ty::String(arg1)] => match com.to_uppercase().as_bytes() {
-                    b"ECHO" => stream
+                [Ty::String(com), Ty::String(arg1)] => match com {
+                    echo if echo.eq_ignore_ascii_case("ECHO") => stream
                         .write_all(format!("${}\r\n{}\r\n", arg1.len(), arg1).as_bytes())
                         .await
                         .context("Send echo")?,
-                    b"GET" => {
+                    get if get.eq_ignore_ascii_case("GET") => {
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         sender
                             .send(Command::Get {
@@ -165,83 +167,43 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                     }
                     _ => todo!(),
                 },
-                [Ty::String(com), Ty::String(arg1), Ty::String(arg2)] => {
-                    match com.to_uppercase().as_bytes() {
-                        b"SET" => {
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            sender
-                                .send(Command::Set {
-                                    k: arg1.to_string(),
-                                    v: arg2.to_string(),
-                                    field: None,
-                                    sender: tx,
-                                })
-                                .await
-                                .context("Send SET request")?;
+                [Ty::String(com), args @ ..] => match com {
+                    set if set.eq_ignore_ascii_case("SET") => {
+                        let mut args = args.iter();
 
-                            let result = rx.await.context("Receive SET result")?;
+                        let k = args.next().context("Parse key")?.to_string();
+                        let v = args.next().context("Parse value")?.to_string();
 
-                            if result.is_ok() {
-                                stream.write_all("+OK\r\n".as_bytes()).await
-                            } else {
-                                stream.write_all("$-1\r\n".as_bytes()).await
+                        let field = match args.next() {
+                            Some(Ty::String(s)) => {
+                                let Ty::String(time) = args.next().context("Parse time")? else {
+                                    // TODO: should return error to client
+                                    anyhow::bail!("time must be a string lit")
+                                };
+                                match s {
+                                    ex if ex.eq_ignore_ascii_case("EX") => {
+                                        Some(SetField::EX(time.parse().context("parse EX time")?))
+                                    }
+                                    px if px.eq_ignore_ascii_case("PX") => {
+                                        Some(SetField::PX(time.parse().context("parse PX time")?))
+                                    }
+                                    _ => todo!(),
+                                }
                             }
-                            .context("Send SET result")?;
-                        }
-                        b"RPUSH" => {
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            sender
-                                .send(Command::RPush {
-                                    k: arg1.to_string(),
-                                    v: arg2.to_string(),
-                                    sender: tx,
-                                })
-                                .await
-                                .context("Send RPUSH request")?;
-
-                            let result = rx.await.context("Receive RPUSH result")?;
-
-                            if let Ok(result) = result {
-                                stream
-                                    .write_all(
-                                        to_string(&result)
-                                            .context("Serialize RPUSH result")?
-                                            .as_bytes(),
-                                    )
-                                    .await
-                            } else {
-                                stream.write_all("$-1\r\n".as_bytes()).await
-                            }
-                            .context("Send RPUSH result")?;
-                        }
-                        _ => todo!(),
-                    }
-                }
-                [
-                    Ty::String(com),
-                    Ty::String(arg1),
-                    Ty::String(arg2),
-                    Ty::String(arg3),
-                    Ty::String(time),
-                ] => match com.to_uppercase().as_bytes() {
-                    b"SET" => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        let field = match arg3.to_uppercase().as_bytes() {
-                            b"EX" => Some(SetField::EX(time.parse().context("parse EX time")?)),
-                            b"PX" => Some(SetField::PX(time.parse().context("parse PX time")?)),
-                            _ => None,
+                            None => None,
+                            _ => todo!(),
                         };
 
+                        let (tx, rx) = tokio::sync::oneshot::channel();
                         sender
                             .send(Command::Set {
-                                k: arg1.to_string(),
-                                v: arg2.to_string(),
+                                k,
+                                v,
                                 field,
                                 sender: tx,
                             })
                             .await
-                            .context("Send GET request")?;
+                            .context("Send SET request")?;
 
                         let result = rx.await.context("Receive SET result")?;
 
@@ -250,7 +212,37 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         } else {
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
-                        .context("Send Get result")?;
+                        .context("Send SET result")?;
+                    }
+                    rpush if rpush.eq_ignore_ascii_case("RPUSH") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+                        let mut v = Vec::with_capacity(args.size_hint().0);
+
+                        // TODO: Ty should require be a string, not check here
+                        v.extend(args.map(|s| s.to_string()));
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        sender
+                            .send(Command::RPush { k, v, sender: tx })
+                            .await
+                            .context("Send RPUSH request")?;
+
+                        let result = rx.await.context("Receive RPUSH result")?;
+
+                        if let Ok(result) = result {
+                            stream
+                                .write_all(
+                                    to_string(&result)
+                                        .context("Serialize RPUSH result")?
+                                        .as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send RPUSH result")?;
                     }
                     _ => todo!(),
                 },

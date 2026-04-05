@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use serde::Deserialize;
 use tokio::sync::oneshot::Sender;
 
@@ -7,6 +9,26 @@ pub enum Ty<'a> {
     #[serde(borrow)]
     String(&'a str),
     Array(Vec<Ty<'a>>),
+}
+
+impl<'a> Display for Ty<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ty::String(s) => write!(f, "{s}"),
+            Ty::Array(items) => {
+                let mut iter = items.iter();
+                write!(f, "[")?;
+                if let Some(first) = iter.next() {
+                    write!(f, "{first}")?;
+                    for item in iter {
+                        write!(f, ",")?;
+                        write!(f, "{}", item)?;
+                    }
+                }
+                write!(f, "]")
+            }
+        }
+    }
 }
 
 pub enum Command {
@@ -22,8 +44,8 @@ pub enum Command {
     },
     RPush {
         k: String,
-        v: String,
-        sender: Sender<anyhow::Result<u64>>,
+        v: Vec<String>,
+        sender: Sender<anyhow::Result<usize>>,
     },
 }
 
