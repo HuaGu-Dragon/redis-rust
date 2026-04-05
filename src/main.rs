@@ -94,6 +94,9 @@ async fn main() -> anyhow::Result<()> {
                             data: DataType::List(array),
                             expiry: None,
                         });
+
+                        // NOTE: we can return 1 here because the element was successfully pushed
+                        sender.send(Ok(1)).expect("the receiver drop");
                     }
                 },
             };
