@@ -148,7 +148,11 @@ impl ser::Serializer for &mut Serializer {
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq> {
-        todo!()
+        let Some(len) = len else {
+            return Err(Error::ExpectedArray);
+        };
+        self.output += &format!("*{len}\r\n");
+        Ok(self)
     }
 
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple> {
@@ -201,11 +205,11 @@ impl ser::SerializeSeq for &mut Serializer {
     where
         T: ?Sized + ser::Serialize,
     {
-        todo!()
+        value.serialize(&mut **self)
     }
 
     fn end(self) -> Result<Self::Ok> {
-        todo!()
+        Ok(())
     }
 }
 
@@ -325,4 +329,10 @@ fn test_u64() {
 
     let expected = ":1000\r\n";
     assert_eq!(to_string(&1000u64).unwrap(), expected);
+}
+
+#[test]
+fn test_array() {
+    let expected = "*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n";
+    assert_eq!(to_string(&vec!["hello", "world"]).unwrap(), expected);
 }

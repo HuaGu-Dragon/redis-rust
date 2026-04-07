@@ -97,6 +97,35 @@ async fn main() -> anyhow::Result<()> {
                         });
                     }
                 },
+                Command::LRange {
+                    k,
+                    start,
+                    end,
+                    sender,
+                } => match cache.get(&k) {
+                    Some(v) => match v.data {
+                        DataType::String(_) => todo!(),
+                        DataType::List(ref items) => {
+                            let start = if start < 0 {
+                                items.len() as isize + start
+                            } else {
+                                start
+                            };
+                            let end = if end < 0 {
+                                items.len() as isize + end
+                            } else {
+                                end
+                            };
+                            let start = start as usize;
+                            let end = end as usize;
+                            let range = items.iter().skip(start).take(end - start + 1);
+                            sender
+                                .send(Ok(range.cloned().collect()))
+                                .expect("the receiver drop");
+                        }
+                    },
+                    None => sender.send(Ok(vec![])).expect("the receiver drop"),
+                },
             };
         }
     });
@@ -133,13 +162,13 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                 _ => todo!(),
             },
             Ty::Array(items) => match items.as_slice() {
-                [Ty::String(com)] => match com {
+                [com] => match com {
                     ping if ping.eq_ignore_ascii_case("PING") => {
                         stream.write_all(b"+PONG\r\n").await.context("Send PONG")?
                     }
                     _ => todo!(),
                 },
-                [Ty::String(com), Ty::String(arg1)] => match com {
+                [com, arg1] => match com {
                     echo if echo.eq_ignore_ascii_case("ECHO") => stream
                         .write_all(format!("${}\r\n{}\r\n", arg1.len(), arg1).as_bytes())
                         .await
@@ -167,7 +196,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                     }
                     _ => todo!(),
                 },
-                [Ty::String(com), args @ ..] => match com {
+                [com, args @ ..] => match com {
                     set if set.eq_ignore_ascii_case("SET") => {
                         let mut args = args.iter();
 
@@ -175,11 +204,9 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let v = args.next().context("Parse value")?.to_string();
 
                         let field = match args.next() {
-                            Some(Ty::String(s)) => {
-                                let Ty::String(time) = args.next().context("Parse time")? else {
-                                    // TODO: should return error to client
-                                    anyhow::bail!("time must be a string lit")
-                                };
+                            Some(s) => {
+                                let time = args.next().context("Parse time")?;
+
                                 match s {
                                     ex if ex.eq_ignore_ascii_case("EX") => {
                                         Some(SetField::EX(time.parse().context("parse EX time")?))
@@ -191,7 +218,6 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                                 }
                             }
                             None => None,
-                            _ => todo!(),
                         };
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -243,6 +269,39 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
                         .context("Send RPUSH result")?;
+                    }
+                    lrange if lrange.eq_ignore_ascii_case("LRANGE") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+                        let start = args.next().context("Parse value")?.to_string();
+                        let start = start.parse::<isize>().context("Parse start")?;
+
+                        let end = args.next().context("Parse value")?.to_string();
+                        let end = end.parse::<isize>().context("Parse start")?;
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::LRange {
+                                k,
+                                start,
+                                end,
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send LRANGE request")?;
+
+                        let result = rx.await.context("Receive LRANGE result")??;
+
+                        stream
+                            .write_all(
+                                to_string(&result)
+                                    .context("Serialize LRANGE result")?
+                                    .as_bytes(),
+                            )
+                            .await
+                            .context("Send LRANGE result")?;
                     }
                     _ => todo!(),
                 },

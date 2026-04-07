@@ -8,7 +8,7 @@ use tokio::sync::oneshot::Sender;
 pub enum Ty<'a> {
     #[serde(borrow)]
     String(&'a str),
-    Array(Vec<Ty<'a>>),
+    Array(Vec<&'a str>),
 }
 
 impl<'a> Display for Ty<'a> {
@@ -46,6 +46,12 @@ pub enum Command {
         k: String,
         v: Vec<String>,
         sender: Sender<anyhow::Result<usize>>,
+    },
+    LRange {
+        k: String,
+        start: isize,
+        end: isize,
+        sender: Sender<anyhow::Result<Vec<String>>>,
     },
 }
 
