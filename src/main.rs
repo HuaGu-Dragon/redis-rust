@@ -77,6 +77,35 @@ async fn main() -> anyhow::Result<()> {
                     );
                     sender.send(Ok(())).expect("the receiver drop");
                 }
+                Command::LPush { k, v, sender } => match cache.entry(k) {
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::String(_) => todo!(),
+                        DataType::List(ref mut array) => {
+                            array.reserve(v.len());
+
+                            for item in v {
+                                array.push_front(item);
+                            }
+
+                            sender.send(Ok(array.len())).expect("the receiver drop");
+                        }
+                    },
+                    Entry::Vacant(vacant_entry) => {
+                        let mut array = VecDeque::with_capacity(v.len());
+
+                        for item in v {
+                            array.push_front(item);
+                        }
+
+                        // NOTE: we can return 1 here because the element was successfully pushed
+                        sender.send(Ok(array.len())).expect("the receiver drop");
+
+                        vacant_entry.insert(DbValue {
+                            data: DataType::List(array),
+                            expiry: None,
+                        });
+                    }
+                },
                 Command::RPush { k, v, sender } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::String(_) => todo!(),
@@ -253,6 +282,36 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
                         .context("Send SET result")?;
+                    }
+                    lpush if lpush.eq_ignore_ascii_case("LPUSH") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+                        let mut v = Vec::with_capacity(args.size_hint().0);
+
+                        // TODO: Ty should require be a string, not check here
+                        v.extend(args.map(|s| s.to_string()));
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        sender
+                            .send(Command::RPush { k, v, sender: tx })
+                            .await
+                            .context("Send LPUSH request")?;
+
+                        let result = rx.await.context("Receive LPUSH result")?;
+
+                        if let Ok(result) = result {
+                            stream
+                                .write_all(
+                                    to_string(&result)
+                                        .context("Serialize LPUSH result")?
+                                        .as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send LPUSH result")?;
                     }
                     rpush if rpush.eq_ignore_ascii_case("RPUSH") => {
                         let mut args = args.iter();

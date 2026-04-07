@@ -42,6 +42,11 @@ pub enum Command {
         field: Option<SetField>,
         sender: Sender<anyhow::Result<()>>,
     },
+    LPush {
+        k: String,
+        v: Vec<String>,
+        sender: Sender<anyhow::Result<usize>>,
+    },
     RPush {
         k: String,
         v: Vec<String>,
