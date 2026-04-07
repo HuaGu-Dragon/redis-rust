@@ -97,7 +97,6 @@ async fn main() -> anyhow::Result<()> {
                             array.push_front(item);
                         }
 
-                        // NOTE: we can return 1 here because the element was successfully pushed
                         sender.send(Ok(array.len())).expect("the receiver drop");
 
                         vacant_entry.insert(DbValue {
@@ -117,7 +116,6 @@ async fn main() -> anyhow::Result<()> {
                     Entry::Vacant(vacant_entry) => {
                         let array = VecDeque::from(v);
 
-                        // NOTE: we can return 1 here because the element was successfully pushed
                         sender.send(Ok(array.len())).expect("the receiver drop");
 
                         vacant_entry.insert(DbValue {
@@ -294,7 +292,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         sender
-                            .send(Command::RPush { k, v, sender: tx })
+                            .send(Command::LPush { k, v, sender: tx })
                             .await
                             .context("Send LPUSH request")?;
 
