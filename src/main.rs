@@ -106,22 +106,36 @@ async fn main() -> anyhow::Result<()> {
                     Some(v) => match v.data {
                         DataType::String(_) => todo!(),
                         DataType::List(ref items) => {
-                            let start = if start < 0 {
+                            let len = items.len() as isize;
+
+                            let mut start_idx = if start < 0 {
                                 items.len() as isize + start
                             } else {
                                 start
                             };
-                            let end = if end < 0 {
+                            let mut end_idx = if end < 0 {
                                 items.len() as isize + end
                             } else {
                                 end
                             };
-                            let start = start as usize;
-                            let end = end as usize;
-                            let range = items.iter().skip(start).take(end - start + 1);
-                            sender
-                                .send(Ok(range.cloned().collect()))
-                                .expect("the receiver drop");
+
+                            if start_idx < 0 {
+                                start_idx = 0
+                            }
+                            if end_idx >= len {
+                                end_idx = len - 1
+                            }
+
+                            let result = if start_idx > end_idx || len == 0 {
+                                vec![]
+                            } else {
+                                let start = start_idx as usize;
+                                let end = end_idx as usize;
+                                let range = items.iter().skip(start).take(end - start + 1);
+
+                                range.cloned().collect()
+                            };
+                            sender.send(Ok(result)).expect("the receiver drop");
                         }
                     },
                     None => sender.send(Ok(vec![])).expect("the receiver drop"),
