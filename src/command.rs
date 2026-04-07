@@ -58,6 +58,10 @@ pub enum Command {
         end: isize,
         sender: Sender<anyhow::Result<Vec<String>>>,
     },
+    LLen {
+        k: String,
+        sender: Sender<anyhow::Result<usize>>,
+    },
 }
 
 pub enum SetField {
