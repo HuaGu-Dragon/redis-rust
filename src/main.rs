@@ -244,6 +244,28 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         }
                         .context("Send Get result")?;
                     }
+                    llen if llen.eq_ignore_ascii_case("LLEN") => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::LLen {
+                                k: arg1.to_string(),
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send LLEN request")?;
+
+                        let result = rx.await.context("Receive LLEN result")??;
+
+                        stream
+                            .write_all(
+                                to_string(&result)
+                                    .context("Serialize LLEN result")?
+                                    .as_bytes(),
+                            )
+                            .await
+                            .context("Send LLEN result")?;
+                    }
                     _ => todo!(),
                 },
                 [com, args @ ..] => match com {
@@ -383,29 +405,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             .await
                             .context("Send LRANGE result")?;
                     }
-                    llen if llen.eq_ignore_ascii_case("LLEN") => {
-                        let mut args = args.iter();
 
-                        let k = args.next().context("Parse key")?.to_string();
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::LLen { k, sender: tx })
-                            .await
-                            .context("Send LLEN request")?;
-
-                        let result = rx.await.context("Receive LLEN result")??;
-
-                        stream
-                            .write_all(
-                                to_string(&result)
-                                    .context("Serialize LLEN result")?
-                                    .as_bytes(),
-                            )
-                            .await
-                            .context("Send LLEN result")?;
-                    }
                     _ => todo!(),
                 },
                 _ => todo!(),
