@@ -167,6 +167,23 @@ async fn main() -> anyhow::Result<()> {
                     },
                     None => sender.send(Ok(vec![])).expect("the receiver drop"),
                 },
+                Command::LPop { k, sender } => match cache.entry(k) {
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::String(_) => todo!(),
+                        DataType::List(ref mut items) => {
+                            let item = items.pop_front();
+                            if let Some(s) = item {
+                                sender.send(Ok(s))
+                            } else {
+                                sender.send(Err(anyhow!("")))
+                            }
+                            .expect("the receiver drop")
+                        }
+                    },
+                    Entry::Vacant(vacant_entry) => {
+                        sender.send(Err(anyhow!(""))).expect("the receiver drop")
+                    }
+                },
                 Command::LLen { k, sender } => match cache.get(&k) {
                     Some(v) => match v.data {
                         DataType::String(_) => todo!(),
@@ -220,7 +237,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                 },
                 [com, arg1] => match com {
                     echo if echo.eq_ignore_ascii_case("ECHO") => stream
-                        .write_all(format!("${}\r\n{}\r\n", arg1.len(), arg1).as_bytes())
+                        .write_all(to_string(arg1).context("Serialize ECHO result")?.as_bytes())
                         .await
                         .context("Send echo")?,
                     get if get.eq_ignore_ascii_case("GET") => {
@@ -237,13 +254,40 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         if let Ok(s) = result {
                             stream
-                                .write_all(format!("${}\r\n{}\r\n", s.len(), s).as_bytes())
+                                .write_all(
+                                    to_string(&s).context("Serialize GET result")?.as_bytes(),
+                                )
                                 .await
                         } else {
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
                         .context("Send Get result")?;
                     }
+                    lpop if lpop.eq_ignore_ascii_case("LPOP") => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::LPop {
+                                k: arg1.to_string(),
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send LPop request")?;
+
+                        let result = rx.await.context("Receive LPop result")?;
+
+                        if let Ok(s) = result {
+                            stream
+                                .write_all(
+                                    to_string(&s).context("Serialize LPop result")?.as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send LPop result")?;
+                    }
+
                     llen if llen.eq_ignore_ascii_case("LLEN") => {
                         let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -316,10 +360,9 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let mut args = args.iter();
 
                         let k = args.next().context("Parse key")?.to_string();
-                        let mut v = Vec::with_capacity(args.size_hint().0);
 
                         // TODO: Ty should require be a string, not check here
-                        v.extend(args.map(|s| s.to_string()));
+                        let v = args.map(|s| s.to_string()).collect();
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         sender
@@ -346,10 +389,9 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let mut args = args.iter();
 
                         let k = args.next().context("Parse key")?.to_string();
-                        let mut v = Vec::with_capacity(args.size_hint().0);
 
                         // TODO: Ty should require be a string, not check here
-                        v.extend(args.map(|s| s.to_string()));
+                        let v = args.map(|s| s.to_string()).collect();
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         sender

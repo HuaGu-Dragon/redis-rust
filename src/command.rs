@@ -58,6 +58,10 @@ pub enum Command {
         end: isize,
         sender: Sender<anyhow::Result<Vec<String>>>,
     },
+    LPop {
+        k: String,
+        sender: Sender<anyhow::Result<String>>,
+    },
     LLen {
         k: String,
         sender: Sender<anyhow::Result<usize>>,
