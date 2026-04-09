@@ -71,6 +71,10 @@ pub enum Command {
         k: String,
         sender: Sender<anyhow::Result<usize>>,
     },
+    BLPOP {
+        k: String,
+        sender: Sender<anyhow::Result<Vec<String>>>,
+    },
 }
 
 pub enum SetField {

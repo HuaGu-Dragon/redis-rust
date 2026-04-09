@@ -20,6 +20,8 @@ mod command;
 mod db;
 mod resp;
 
+type WaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<String>>>>;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Logs from your program will appear here!");
@@ -32,6 +34,8 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(async move {
         let mut cache: HashMap<String, DbValue> = HashMap::new();
+        let mut blocked_client: HashMap<String, WaitQueue> = HashMap::new();
+
         while let Some(ty) = rx.recv().await {
             match ty {
                 Command::Get { arg, sender } => match cache.get(&arg) {
@@ -77,53 +81,81 @@ async fn main() -> anyhow::Result<()> {
                     );
                     sender.send(Ok(())).expect("the receiver drop");
                 }
-                Command::LPush { k, v, sender } => match cache.entry(k) {
-                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(_) => todo!(),
-                        DataType::List(ref mut array) => {
-                            array.reserve(v.len());
+                Command::LPush { k, v, sender } => {
+                    // TODO: avoid cloning
+                    match cache.entry(k.clone()) {
+                        Entry::Occupied(mut occupied_entry) => {
+                            match occupied_entry.get_mut().data {
+                                DataType::String(_) => todo!(),
+                                DataType::List(ref mut array) => {
+                                    array.reserve(v.len());
+
+                                    for item in v {
+                                        array.push_front(item);
+                                    }
+
+                                    sender.send(Ok(array.len())).expect("the receiver drop");
+                                }
+                            }
+                        }
+                        Entry::Vacant(vacant_entry) => {
+                            let mut array = VecDeque::with_capacity(v.len());
 
                             for item in v {
                                 array.push_front(item);
                             }
 
                             sender.send(Ok(array.len())).expect("the receiver drop");
+
+                            vacant_entry.insert(DbValue {
+                                data: DataType::List(array),
+                                expiry: None,
+                            });
                         }
-                    },
-                    Entry::Vacant(vacant_entry) => {
-                        let mut array = VecDeque::with_capacity(v.len());
-
-                        for item in v {
-                            array.push_front(item);
-                        }
-
-                        sender.send(Ok(array.len())).expect("the receiver drop");
-
-                        vacant_entry.insert(DbValue {
-                            data: DataType::List(array),
-                            expiry: None,
-                        });
                     }
-                },
-                Command::RPush { k, v, sender } => match cache.entry(k) {
-                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(_) => todo!(),
-                        DataType::List(ref mut array) => {
-                            array.extend(v);
+
+                    handle_waiters(
+                        &mut cache
+                            .get_mut(&k)
+                            .expect("We know there must have a queue here")
+                            .data,
+                        &mut blocked_client,
+                        &k,
+                    );
+                }
+                Command::RPush { k, v, sender } => {
+                    // TODO: avoid cloning
+                    match cache.entry(k.clone()) {
+                        Entry::Occupied(mut occupied_entry) => {
+                            match occupied_entry.get_mut().data {
+                                DataType::String(_) => todo!(),
+                                DataType::List(ref mut array) => {
+                                    array.extend(v);
+                                    sender.send(Ok(array.len())).expect("the receiver drop");
+                                }
+                            }
+                        }
+                        Entry::Vacant(vacant_entry) => {
+                            let array = VecDeque::from(v);
+
                             sender.send(Ok(array.len())).expect("the receiver drop");
+
+                            vacant_entry.insert(DbValue {
+                                data: DataType::List(array),
+                                expiry: None,
+                            });
                         }
-                    },
-                    Entry::Vacant(vacant_entry) => {
-                        let array = VecDeque::from(v);
-
-                        sender.send(Ok(array.len())).expect("the receiver drop");
-
-                        vacant_entry.insert(DbValue {
-                            data: DataType::List(array),
-                            expiry: None,
-                        });
                     }
-                },
+
+                    handle_waiters(
+                        &mut cache
+                            .get_mut(&k)
+                            .expect("We know there must have a queue here")
+                            .data,
+                        &mut blocked_client,
+                        &k,
+                    );
+                }
                 Command::LRange {
                     k,
                     start,
@@ -194,6 +226,20 @@ async fn main() -> anyhow::Result<()> {
                     },
                     Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
+                Command::BLPOP { k, sender } => match cache.entry(k.clone()) {
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::String(_) => todo!(),
+                        DataType::List(ref mut items) => {
+                            let item = items.pop_front();
+                            if let Some(s) = item {
+                                sender.send(Ok(vec![k, s])).expect("the receiver drop")
+                            } else {
+                                blocked_client.entry(k).or_default().push_back(sender);
+                            }
+                        }
+                    },
+                    Entry::Vacant(_) => blocked_client.entry(k).or_default().push_back(sender),
+                },
                 Command::LLen { k, sender } => match cache.get(&k) {
                     Some(v) => match v.data {
                         DataType::String(_) => todo!(),
@@ -211,6 +257,33 @@ async fn main() -> anyhow::Result<()> {
         let (socket, _) = listener.accept().await.context("Accept connection")?;
 
         tokio::spawn(handle(socket, tx.clone()));
+    }
+}
+
+fn handle_waiters(cache: &mut DataType, blocked_clients: &mut HashMap<String, WaitQueue>, k: &str) {
+    match cache {
+        DataType::String(_) => todo!(),
+        DataType::List(items) => {
+            if let Some(queue) = blocked_clients.get_mut(k) {
+                while let Some(waiter_tx) = queue.pop_front() {
+                    let Some(item) = items.pop_front() else { break };
+
+                    if waiter_tx
+                        .send(Ok(vec![k.to_string(), item.clone()]))
+                        .is_err()
+                    {
+                        items.push_front(item);
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+
+                if queue.is_empty() {
+                    blocked_clients.remove(k);
+                }
+            }
+        }
     }
 }
 
@@ -469,20 +542,55 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         sender
                             .send(Command::LPopMultiple { k, n, sender: tx })
                             .await
-                            .context("Send LPop request")?;
+                            .context("Send LPOP request")?;
 
-                        let result = rx.await.context("Receive LPop result")?;
+                        let result = rx.await.context("Receive LPOP result")?;
 
                         if let Ok(s) = result {
                             stream
                                 .write_all(
-                                    to_string(&s).context("Serialize LPop result")?.as_bytes(),
+                                    to_string(&s).context("Serialize LPOP result")?.as_bytes(),
                                 )
                                 .await
                         } else {
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
-                        .context("Send LPop result")?;
+                        .context("Send LPOP result")?;
+                    }
+                    blpop if blpop.eq_ignore_ascii_case("BLPOP") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+                        let n = args.next().context("Parse value")?.to_string();
+                        let n = n.parse::<f64>().context("Parse n")?;
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::BLPOP { k, sender: tx })
+                            .await
+                            .context("Send BLPOP request")?;
+
+                        let result = if n == 0.0 {
+                            rx.await.context("Receive BLPOP result")?
+                        } else {
+                            let duration = std::time::Duration::from_secs_f64(n);
+                            match tokio::time::timeout(duration, rx).await {
+                                Ok(v) => v.context("Receive BLPOP result")?,
+                                Err(_) => Err(anyhow!("did not receive value in time")),
+                            }
+                        };
+
+                        if let Ok(s) = result {
+                            stream
+                                .write_all(
+                                    to_string(&s).context("Serialize BLPOP result")?.as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send BLPOP result")?;
                     }
                     _ => todo!(),
                 },
