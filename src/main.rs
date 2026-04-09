@@ -38,6 +38,14 @@ async fn main() -> anyhow::Result<()> {
 
         while let Some(ty) = rx.recv().await {
             match ty {
+                Command::Type { k, sender } => match cache.get(&k) {
+                    Some(t) => match t.data {
+                        DataType::String(_) => sender.send("string"),
+                        DataType::List(_) => sender.send("list"),
+                    },
+                    None => sender.send("none"),
+                }
+                .expect(""),
                 Command::Get { arg, sender } => match cache.get(&arg) {
                     Some(s) => {
                         if let Some(expiry) = &s.expiry
@@ -226,7 +234,7 @@ async fn main() -> anyhow::Result<()> {
                     },
                     Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
-                Command::BLPOP { k, sender } => match cache.entry(k.clone()) {
+                Command::Blpop { k, sender } => match cache.entry(k.clone()) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::String(_) => todo!(),
                         DataType::List(ref mut items) => {
@@ -392,6 +400,24 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             )
                             .await
                             .context("Send LLEN result")?;
+                    }
+                    ty if ty.eq_ignore_ascii_case("TYPE") => {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::Type {
+                                k: arg1.to_string(),
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send TYPE request")?;
+
+                        let result = rx.await.context("Receive TYPE result")?;
+
+                        stream
+                            .write_all(format!("+{result}\r\n").as_bytes())
+                            .await
+                            .context("Send TYPE result")?;
                     }
                     _ => todo!(),
                 },
@@ -567,7 +593,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let (tx, rx) = tokio::sync::oneshot::channel();
 
                         sender
-                            .send(Command::BLPOP { k, sender: tx })
+                            .send(Command::Blpop { k, sender: tx })
                             .await
                             .context("Send BLPOP request")?;
 

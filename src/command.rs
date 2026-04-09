@@ -71,9 +71,13 @@ pub enum Command {
         k: String,
         sender: Sender<anyhow::Result<usize>>,
     },
-    BLPOP {
+    Blpop {
         k: String,
         sender: Sender<anyhow::Result<Vec<String>>>,
+    },
+    Type {
+        k: String,
+        sender: Sender<&'static str>,
     },
 }
 
