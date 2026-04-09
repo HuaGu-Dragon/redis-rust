@@ -180,9 +180,19 @@ async fn main() -> anyhow::Result<()> {
                             .expect("the receiver drop")
                         }
                     },
-                    Entry::Vacant(vacant_entry) => {
-                        sender.send(Err(anyhow!(""))).expect("the receiver drop")
-                    }
+                    Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
+                },
+                Command::LPopMultiple { k, n, sender } => match cache.entry(k) {
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::String(_) => todo!(),
+                        DataType::List(ref mut items) => {
+                            let poped = n.min(items.len()).max(0);
+
+                            let items = items.drain(..poped).collect();
+                            sender.send(Ok(items)).expect("the receiver drop");
+                        }
+                    },
+                    Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
                 Command::LLen { k, sender } => match cache.get(&k) {
                     Some(v) => match v.data {
@@ -447,7 +457,33 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             .await
                             .context("Send LRANGE result")?;
                     }
+                    lpop if lpop.eq_ignore_ascii_case("LPOP") => {
+                        let mut args = args.iter();
 
+                        let k = args.next().context("Parse key")?.to_string();
+                        let n = args.next().context("Parse value")?.to_string();
+                        let n = n.parse::<usize>().context("Parse n")?;
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::LPopMultiple { k, n, sender: tx })
+                            .await
+                            .context("Send LPop request")?;
+
+                        let result = rx.await.context("Receive LPop result")?;
+
+                        if let Ok(s) = result {
+                            stream
+                                .write_all(
+                                    to_string(&s).context("Serialize LPop result")?.as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send LPop result")?;
+                    }
                     _ => todo!(),
                 },
                 _ => todo!(),

@@ -62,6 +62,11 @@ pub enum Command {
         k: String,
         sender: Sender<anyhow::Result<String>>,
     },
+    LPopMultiple {
+        k: String,
+        n: usize,
+        sender: Sender<anyhow::Result<Vec<String>>>,
+    },
     LLen {
         k: String,
         sender: Sender<anyhow::Result<usize>>,
