@@ -355,20 +355,20 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                                 sender: tx,
                             })
                             .await
-                            .context("Send LPop request")?;
+                            .context("Send LPOP request")?;
 
-                        let result = rx.await.context("Receive LPop result")?;
+                        let result = rx.await.context("Receive LPOP result")?;
 
                         if let Ok(s) = result {
                             stream
                                 .write_all(
-                                    to_string(&s).context("Serialize LPop result")?.as_bytes(),
+                                    to_string(&s).context("Serialize LPOP result")?.as_bytes(),
                                 )
                                 .await
                         } else {
                             stream.write_all("$-1\r\n".as_bytes()).await
                         }
-                        .context("Send LPop result")?;
+                        .context("Send LPOP result")?;
                     }
 
                     llen if llen.eq_ignore_ascii_case("LLEN") => {
@@ -588,7 +588,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                                 )
                                 .await
                         } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
+                            stream.write_all("*-1\r\n".as_bytes()).await
                         }
                         .context("Send BLPOP result")?;
                     }
