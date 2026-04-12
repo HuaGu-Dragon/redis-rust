@@ -12,7 +12,7 @@ use tokio::{
 
 use crate::{
     command::{Command, SetField, Ty},
-    db::{DataType, DbValue, Stream, StreamEntry},
+    db::{DataType, DbValue, Stream, StreamId},
     resp::ser::to_string,
 };
 
@@ -260,18 +260,36 @@ async fn main() -> anyhow::Result<()> {
                 },
                 Command::XADD {
                     k,
-                    id,
+                    ms,
+                    seq,
                     fields,
                     sender,
                 } => match cache.entry(k) {
-                    Entry::Occupied(_) => todo!(),
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::Stream(ref mut stream) => {
+                            match stream.insert(StreamId::new(ms, seq.unwrap()), fields) {
+                                Ok(id) => sender.send(Ok(format!("{}-{}", id.ms(), id.seq()))),
+
+                                Err(e) => sender.send(Err(e)),
+                            }
+                            .expect("the receiver drop")
+                        }
+                        _ => todo!(),
+                    },
                     Entry::Vacant(vacant_entry) => {
-                        let entries = BTreeMap::from([(id.clone(), fields)]);
-                        vacant_entry.insert(DbValue {
-                            data: DataType::Stream(Stream::new(entries)),
-                            expiry: None,
-                        });
-                        sender.send(Ok(id)).expect("the receiver drop");
+                        let id = StreamId::new(ms, seq.unwrap());
+                        match Stream::first(id, fields) {
+                            Ok(data) => {
+                                vacant_entry.insert(DbValue {
+                                    data: DataType::Stream(data),
+                                    expiry: None,
+                                });
+
+                                sender.send(Ok(format!("{}-{}", id.ms(), id.seq())))
+                            }
+                            Err(s) => sender.send(Err(s)),
+                        }
+                        .expect("the receiver drop")
                     }
                 },
             };
@@ -641,6 +659,37 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let k = args.next().context("Parse key")?.to_string();
                         let id = args.next().context("Parse id")?.to_string();
 
+                        let (ms, seq) = if id == "*" {
+                            (
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .context("Get System Timme")?
+                                    .as_millis() as u64,
+                                None,
+                            )
+                        } else {
+                            let Some((ms, seq)) = id.split_once('-') else {
+                                anyhow::bail!("Invalid XADD id format")
+                            };
+
+                            let ms = if ms == "*" {
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .context("Get System Timme")?
+                                    .as_millis() as u64
+                            } else {
+                                ms.parse().context("Parse ms")?
+                            };
+
+                            let seq = if seq == "*" {
+                                None
+                            } else {
+                                Some(seq.parse().context("Parse seq")?)
+                            };
+
+                            (ms, seq)
+                        };
+
                         let mut fields = Vec::with_capacity(args.size_hint().0);
 
                         while let Some(key) = args.next() {
@@ -653,7 +702,8 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         sender
                             .send(Command::XADD {
                                 k,
-                                id,
+                                ms,
+                                seq,
                                 fields,
                                 sender: tx,
                             })
@@ -662,14 +712,15 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         let result = rx.await.context("Receive XADD result")?;
 
-                        if let Ok(s) = result {
-                            stream
-                                .write_all(
-                                    to_string(&s).context("Serialize XADD result")?.as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
+                        match result {
+                            Ok(s) => {
+                                stream
+                                    .write_all(
+                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                    )
+                                    .await
+                            }
+                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
                         }
                         .context("Send XADD result")?;
                     }

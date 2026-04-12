@@ -82,9 +82,10 @@ pub enum Command {
     },
     XADD {
         k: String,
-        id: String,
+        ms: u64,
+        seq: Option<u64>,
         fields: Vec<(String, String)>,
-        sender: Sender<anyhow::Result<String>>,
+        sender: Sender<Result<String, &'static str>>,
     },
 }
 
