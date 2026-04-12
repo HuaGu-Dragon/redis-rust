@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
     time::{Duration, Instant},
 };
 
@@ -12,7 +12,7 @@ use tokio::{
 
 use crate::{
     command::{Command, SetField, Ty},
-    db::{DataType, DbValue},
+    db::{DataType, DbValue, Stream, StreamEntry},
     resp::ser::to_string,
 };
 
@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
                     Some(t) => match t.data {
                         DataType::String(_) => sender.send("string"),
                         DataType::List(_) => sender.send("list"),
+                        DataType::Stream(_) => sender.send("stream"),
                     },
                     None => sender.send("none"),
                 }
@@ -58,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
                                 db::DataType::String(ref s) => {
                                     sender.send(Ok(s.clone())).expect("the receiver drop")
                                 }
-                                db::DataType::List(_) => todo!(),
+                                _ => todo!(),
                             }
                         }
                     }
@@ -94,7 +95,6 @@ async fn main() -> anyhow::Result<()> {
                     match cache.entry(k.clone()) {
                         Entry::Occupied(mut occupied_entry) => {
                             match occupied_entry.get_mut().data {
-                                DataType::String(_) => todo!(),
                                 DataType::List(ref mut array) => {
                                     array.reserve(v.len());
 
@@ -104,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
 
                                     sender.send(Ok(array.len())).expect("the receiver drop");
                                 }
+                                _ => todo!(),
                             }
                         }
                         Entry::Vacant(vacant_entry) => {
@@ -136,11 +137,11 @@ async fn main() -> anyhow::Result<()> {
                     match cache.entry(k.clone()) {
                         Entry::Occupied(mut occupied_entry) => {
                             match occupied_entry.get_mut().data {
-                                DataType::String(_) => todo!(),
                                 DataType::List(ref mut array) => {
                                     array.extend(v);
                                     sender.send(Ok(array.len())).expect("the receiver drop");
                                 }
+                                _ => todo!(),
                             }
                         }
                         Entry::Vacant(vacant_entry) => {
@@ -171,7 +172,6 @@ async fn main() -> anyhow::Result<()> {
                     sender,
                 } => match cache.get(&k) {
                     Some(v) => match v.data {
-                        DataType::String(_) => todo!(),
                         DataType::List(ref items) => {
                             let len = items.len() as isize;
 
@@ -204,12 +204,12 @@ async fn main() -> anyhow::Result<()> {
                             };
                             sender.send(Ok(result)).expect("the receiver drop");
                         }
+                        _ => todo!(),
                     },
                     None => sender.send(Ok(vec![])).expect("the receiver drop"),
                 },
                 Command::LPop { k, sender } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(_) => todo!(),
                         DataType::List(ref mut items) => {
                             let item = items.pop_front();
                             if let Some(s) = item {
@@ -219,24 +219,24 @@ async fn main() -> anyhow::Result<()> {
                             }
                             .expect("the receiver drop")
                         }
+                        _ => todo!(),
                     },
                     Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
                 Command::LPopMultiple { k, n, sender } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(_) => todo!(),
                         DataType::List(ref mut items) => {
                             let poped = n.min(items.len()).max(0);
 
                             let items = items.drain(..poped).collect();
                             sender.send(Ok(items)).expect("the receiver drop");
                         }
+                        _ => todo!(),
                     },
                     Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
                 },
                 Command::Blpop { k, sender } => match cache.entry(k.clone()) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(_) => todo!(),
                         DataType::List(ref mut items) => {
                             let item = items.pop_front();
                             if let Some(s) = item {
@@ -245,17 +245,34 @@ async fn main() -> anyhow::Result<()> {
                                 blocked_client.entry(k).or_default().push_back(sender);
                             }
                         }
+                        _ => todo!(),
                     },
                     Entry::Vacant(_) => blocked_client.entry(k).or_default().push_back(sender),
                 },
                 Command::LLen { k, sender } => match cache.get(&k) {
                     Some(v) => match v.data {
-                        DataType::String(_) => todo!(),
                         DataType::List(ref items) => {
                             sender.send(Ok(items.len())).expect("the receiver drop");
                         }
+                        _ => todo!(),
                     },
                     None => sender.send(Ok(0)).expect("the receiver drop"),
+                },
+                Command::XADD {
+                    k,
+                    id,
+                    fields,
+                    sender,
+                } => match cache.entry(k) {
+                    Entry::Occupied(_) => todo!(),
+                    Entry::Vacant(vacant_entry) => {
+                        let entries = BTreeMap::from([(id.clone(), fields)]);
+                        vacant_entry.insert(DbValue {
+                            data: DataType::Stream(Stream::new(entries)),
+                            expiry: None,
+                        });
+                        sender.send(Ok(id)).expect("the receiver drop");
+                    }
                 },
             };
         }
@@ -270,7 +287,6 @@ async fn main() -> anyhow::Result<()> {
 
 fn handle_waiters(cache: &mut DataType, blocked_clients: &mut HashMap<String, WaitQueue>, k: &str) {
     match cache {
-        DataType::String(_) => todo!(),
         DataType::List(items) => {
             if let Some(queue) = blocked_clients.get_mut(k) {
                 while let Some(waiter_tx) = queue.pop_front() {
@@ -292,6 +308,7 @@ fn handle_waiters(cache: &mut DataType, blocked_clients: &mut HashMap<String, Wa
                 }
             }
         }
+        _ => todo!(),
     }
 }
 
@@ -617,6 +634,44 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             stream.write_all("*-1\r\n".as_bytes()).await
                         }
                         .context("Send BLPOP result")?;
+                    }
+                    xadd if xadd.eq_ignore_ascii_case("XADD") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+                        let id = args.next().context("Parse id")?.to_string();
+
+                        let mut fields = Vec::with_capacity(args.size_hint().0);
+
+                        while let Some(key) = args.next() {
+                            let value = args.next().context("Parse value")?.to_string();
+                            fields.push((key.to_string(), value));
+                        }
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::XADD {
+                                k,
+                                id,
+                                fields,
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send XADD request")?;
+
+                        let result = rx.await.context("Receive XADD result")?;
+
+                        if let Ok(s) = result {
+                            stream
+                                .write_all(
+                                    to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                )
+                                .await
+                        } else {
+                            stream.write_all("$-1\r\n".as_bytes()).await
+                        }
+                        .context("Send XADD result")?;
                     }
                     _ => todo!(),
                 },

@@ -8,6 +8,7 @@ use tokio::sync::oneshot::Sender;
 pub enum Ty<'a> {
     #[serde(borrow)]
     String(&'a str),
+    #[serde(borrow)]
     Array(Vec<&'a str>),
 }
 
@@ -78,6 +79,12 @@ pub enum Command {
     Type {
         k: String,
         sender: Sender<&'static str>,
+    },
+    XADD {
+        k: String,
+        id: String,
+        fields: Vec<(String, String)>,
+        sender: Sender<anyhow::Result<String>>,
     },
 }
 
