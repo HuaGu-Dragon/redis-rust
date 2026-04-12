@@ -17,8 +17,34 @@ pub struct StreamId {
 }
 
 impl StreamId {
-    pub fn new(ms: u64, seq: u64) -> Self {
-        Self { ms, seq }
+    pub fn new(ms: u64, seq: Option<u64>, last_id: Self) -> Result<Self, &'static str> {
+        let seq = seq.unwrap_or_else(|| {
+            if ms == last_id.ms {
+                last_id.seq + 1
+            } else if ms == 0 {
+                1
+            } else {
+                0
+            }
+        });
+
+        if ms == 0 && seq == 0 {
+            return Err("ERR The ID specified in XADD must be greater than 0-0");
+        }
+
+        if ms < last_id.ms {
+            return Err(
+                "ERR The ID specified in XADD is equal or smaller than the target stream top item",
+            );
+        }
+
+        if ms == last_id.ms && seq <= last_id.seq {
+            return Err(
+                "ERR The ID specified in XADD is equal or smaller than the target stream top item",
+            );
+        }
+
+        Ok(Self { ms, seq })
     }
 
     pub fn ms(&self) -> u64 {
@@ -40,12 +66,8 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn first(id: StreamId, entry: StreamEntry) -> Result<Self, &'static str> {
-        let last_id = StreamId::default();
-
-        if id <= last_id {
-            return Err("ERR The ID specified in XADD must be greater than 0-0");
-        }
+    pub fn first(ms: u64, seq: Option<u64>, entry: StreamEntry) -> Result<Self, &'static str> {
+        let id = StreamId::new(ms, seq, StreamId::default())?;
 
         let entries = BTreeMap::from([(id, entry)]);
 
@@ -55,17 +77,22 @@ impl Stream {
         })
     }
 
-    pub fn insert(&mut self, id: StreamId, entry: StreamEntry) -> Result<StreamId, &'static str> {
-        if id <= self.last_id {
-            return Err(
-                "ERR The ID specified in XADD is equal or smaller than the target stream top item",
-            );
-        }
+    pub fn insert(
+        &mut self,
+        ms: u64,
+        seq: Option<u64>,
+        entry: StreamEntry,
+    ) -> Result<StreamId, &'static str> {
+        let id = StreamId::new(ms, seq, self.last_id)?;
 
         self.entries.insert(id, entry);
         self.last_id = id;
 
         Ok(id)
+    }
+
+    pub fn last_id(&self) -> StreamId {
+        self.last_id
     }
 }
 
@@ -77,14 +104,16 @@ pub struct DbValue {
 #[test]
 fn test_stream_insert() {
     let mut stream = Stream::first(
-        StreamId { ms: 1, seq: 1 },
+        1,
+        Some(1),
         vec![("strawberry".to_string(), "blueberry".to_string())],
     )
     .unwrap();
 
     stream
         .insert(
-            StreamId { ms: 1, seq: 2 },
+            1,
+            Some(2),
             vec![("apple".to_string(), "pineapple".to_string())],
         )
         .unwrap();
@@ -92,7 +121,8 @@ fn test_stream_insert() {
     assert!(
         stream
             .insert(
-                StreamId { ms: 1, seq: 2 },
+                1,
+                Some(2),
                 vec![("banana".to_string(), "orange".to_string())],
             )
             .is_err()

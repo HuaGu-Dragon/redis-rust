@@ -266,30 +266,30 @@ async fn main() -> anyhow::Result<()> {
                     sender,
                 } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::Stream(ref mut stream) => {
-                            match stream.insert(StreamId::new(ms, seq.unwrap()), fields) {
-                                Ok(id) => sender.send(Ok(format!("{}-{}", id.ms(), id.seq()))),
-                                Err(e) => sender.send(Err(e)),
-                            }
-                            .expect("the receiver drop")
+                        DataType::Stream(ref mut stream) => match stream.insert(ms, seq, fields) {
+                            Ok(id) => sender.send(Ok(format!("{}-{}", id.ms(), id.seq()))),
+                            Err(e) => sender.send(Err(e)),
                         }
+                        .expect("the receiver drop"),
                         _ => todo!(),
                     },
-                    Entry::Vacant(vacant_entry) => {
-                        let id = StreamId::new(ms, seq.unwrap());
-                        match Stream::first(id, fields) {
-                            Ok(data) => {
-                                vacant_entry.insert(DbValue {
-                                    data: DataType::Stream(data),
-                                    expiry: None,
-                                });
+                    Entry::Vacant(vacant_entry) => match Stream::first(ms, seq, fields) {
+                        Ok(data) => {
+                            let msg = sender.send(Ok(format!(
+                                "{}-{}",
+                                data.last_id().ms(),
+                                data.last_id().seq()
+                            )));
 
-                                sender.send(Ok(format!("{}-{}", id.ms(), id.seq())))
-                            }
-                            Err(s) => sender.send(Err(s)),
+                            vacant_entry.insert(DbValue {
+                                data: DataType::Stream(data),
+                                expiry: None,
+                            });
+                            msg
                         }
-                        .expect("the receiver drop")
+                        Err(s) => sender.send(Err(s)),
                     }
+                    .expect("the receiver drop"),
                 },
             };
         }
