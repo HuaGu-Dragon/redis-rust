@@ -269,7 +269,6 @@ async fn main() -> anyhow::Result<()> {
                         DataType::Stream(ref mut stream) => {
                             match stream.insert(StreamId::new(ms, seq.unwrap()), fields) {
                                 Ok(id) => sender.send(Ok(format!("{}-{}", id.ms(), id.seq()))),
-
                                 Err(e) => sender.send(Err(e)),
                             }
                             .expect("the receiver drop")

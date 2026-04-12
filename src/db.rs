@@ -43,7 +43,7 @@ impl Stream {
     pub fn first(id: StreamId, entry: StreamEntry) -> Result<Self, &'static str> {
         let last_id = StreamId::default();
 
-        if id < last_id {
+        if id <= last_id {
             return Err("ERR The ID specified in XADD must be greater than 0-0");
         }
 
@@ -56,7 +56,7 @@ impl Stream {
     }
 
     pub fn insert(&mut self, id: StreamId, entry: StreamEntry) -> Result<StreamId, &'static str> {
-        if id < self.last_id {
+        if id <= self.last_id {
             return Err(
                 "ERR The ID specified in XADD is equal or smaller than the target stream top item",
             );
@@ -72,4 +72,29 @@ impl Stream {
 pub struct DbValue {
     pub data: DataType,
     pub expiry: Option<Instant>,
+}
+
+#[test]
+fn test_stream_insert() {
+    let mut stream = Stream::first(
+        StreamId { ms: 1, seq: 1 },
+        vec![("strawberry".to_string(), "blueberry".to_string())],
+    )
+    .unwrap();
+
+    stream
+        .insert(
+            StreamId { ms: 1, seq: 2 },
+            vec![("apple".to_string(), "pineapple".to_string())],
+        )
+        .unwrap();
+
+    assert!(
+        stream
+            .insert(
+                StreamId { ms: 1, seq: 2 },
+                vec![("banana".to_string(), "orange".to_string())],
+            )
+            .is_err()
+    );
 }
