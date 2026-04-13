@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Instant,
+    usize,
 };
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,12 @@ impl StreamId {
         }
 
         Ok(Self { ms, seq })
+    }
+
+    // TODO: simpify the logic
+    fn from_parts(ms: usize, seq: Option<usize>, last_id: Self) -> Self {
+        let seq = seq.unwrap_or(usize::MAX);
+        Self { ms, seq }
     }
 
     pub fn ms(&self) -> usize {
@@ -98,8 +105,8 @@ impl Stream {
         end_ms: usize,
         end_seq: Option<usize>,
     ) -> Result<Vec<StreamEntry>, &'static str> {
-        let start = StreamId::new(start_ms, start_seq, self.last_id)?;
-        let end = StreamId::new(end_ms, end_seq, self.last_id)?;
+        let start = StreamId::from_parts(start_ms, start_seq, self.last_id);
+        let end = StreamId::from_parts(end_ms, end_seq, self.last_id);
 
         Ok(self
             .entries
