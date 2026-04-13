@@ -80,12 +80,20 @@ pub enum Command {
         k: String,
         sender: Sender<&'static str>,
     },
-    XADD {
+    Xadd {
         k: String,
-        ms: u64,
-        seq: Option<u64>,
+        ms: usize,
+        seq: Option<usize>,
         fields: Vec<(String, String)>,
         sender: Sender<Result<String, &'static str>>,
+    },
+    Xrange {
+        k: String,
+        start_ms: usize,
+        start_seq: Option<usize>,
+        end_ms: usize,
+        end_seq: Option<usize>,
+        sender: Sender<Result<Vec<Vec<(String, String)>>, &'static str>>,
     },
 }
 

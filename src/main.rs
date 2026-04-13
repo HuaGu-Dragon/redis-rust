@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     time::{Duration, Instant},
 };
 
@@ -12,7 +12,7 @@ use tokio::{
 
 use crate::{
     command::{Command, SetField, Ty},
-    db::{DataType, DbValue, Stream, StreamId},
+    db::{DataType, DbValue, Stream},
     resp::ser::to_string,
 };
 
@@ -258,7 +258,7 @@ async fn main() -> anyhow::Result<()> {
                     },
                     None => sender.send(Ok(0)).expect("the receiver drop"),
                 },
-                Command::XADD {
+                Command::Xadd {
                     k,
                     ms,
                     seq,
@@ -290,6 +290,23 @@ async fn main() -> anyhow::Result<()> {
                         Err(s) => sender.send(Err(s)),
                     }
                     .expect("the receiver drop"),
+                },
+                Command::Xrange {
+                    k,
+                    start_ms,
+                    start_seq,
+                    end_ms,
+                    end_seq,
+                    sender,
+                } => match cache.get_mut(&k) {
+                    Some(DbValue {
+                        data: DataType::Stream(stream),
+                        ..
+                    }) => {
+                        let res = stream.query(start_ms, start_seq, end_ms, end_seq);
+                        sender.send(res).expect("the reveiver drop");
+                    }
+                    _ => todo!(),
                 },
             };
         }
@@ -658,38 +675,9 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let k = args.next().context("Parse key")?.to_string();
                         let id = args.next().context("Parse id")?.to_string();
 
-                        let (ms, seq) = if id == "*" {
-                            (
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .context("Get System Timme")?
-                                    .as_millis() as u64,
-                                None,
-                            )
-                        } else {
-                            let Some((ms, seq)) = id.split_once('-') else {
-                                anyhow::bail!("Invalid XADD id format")
-                            };
-
-                            let ms = if ms == "*" {
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .context("Get System Timme")?
-                                    .as_millis() as u64
-                            } else {
-                                ms.parse().context("Parse ms")?
-                            };
-
-                            let seq = if seq == "*" {
-                                None
-                            } else {
-                                Some(seq.parse().context("Parse seq")?)
-                            };
-
-                            (ms, seq)
-                        };
-
                         let mut fields = Vec::with_capacity(args.size_hint().0);
+                        let (ms, seq) =
+                            parse_id(&id, Mode::None).context("Parse id into (ms, seq)")?;
 
                         while let Some(key) = args.next() {
                             let value = args.next().context("Parse value")?.to_string();
@@ -699,7 +687,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let (tx, rx) = tokio::sync::oneshot::channel();
 
                         sender
-                            .send(Command::XADD {
+                            .send(Command::Xadd {
                                 k,
                                 ms,
                                 seq,
@@ -723,10 +711,92 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         }
                         .context("Send XADD result")?;
                     }
+                    xrange if xrange.eq_ignore_ascii_case("XRANGE") => {
+                        let mut args = args.iter();
+
+                        let k = args.next().context("Parse key")?.to_string();
+
+                        let start = args.next().context("Parse start")?.to_string();
+                        let end = args.next().context("Parse end")?.to_string();
+
+                        let (start_ms, start_seq) =
+                            parse_id(&start, Mode::Start).context("Parse start id")?;
+                        let (end_ms, end_seq) =
+                            parse_id(&end, Mode::End).context("Parse end id")?;
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::Xrange {
+                                k,
+                                start_ms,
+                                start_seq,
+                                end_ms,
+                                end_seq,
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send XRRANGE request")?;
+
+                        let result = rx.await.context("Receive XRANGE result")?;
+
+                        match result {
+                            Ok(s) => {
+                                stream
+                                    .write_all(
+                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                    )
+                                    .await
+                            }
+                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
+                        }
+                        .context("Send XADD result")?;
+                    }
                     _ => todo!(),
                 },
                 _ => todo!(),
             },
         }
+    }
+}
+
+enum Mode {
+    None,
+    Start,
+    End,
+}
+
+fn parse_id(id: &str, mode: Mode) -> anyhow::Result<(usize, Option<usize>)> {
+    if id == "*" {
+        Ok((
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .context("Get System Time")?
+                .as_millis() as usize,
+            None,
+        ))
+    } else {
+        let (ms, seq) = match mode {
+            Mode::None => id.split_once('-').context("Invalid XADD id format")?,
+            Mode::Start => id.split_once('-').unwrap_or((id, "0")),
+            Mode::End => id.split_once('-').unwrap_or((id, "*")),
+        };
+
+        let ms = if ms == "*" {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .context("Get System Timme")?
+                .as_millis() as usize
+        } else {
+            ms.parse().context("Parse ms")?
+        };
+
+        let seq = if seq == "*" {
+            None
+        } else {
+            Some(seq.parse().context("Parse seq")?)
+        };
+
+        Ok((ms, seq))
     }
 }

@@ -12,12 +12,12 @@ pub enum DataType {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StreamId {
-    ms: u64,
-    seq: u64,
+    ms: usize,
+    seq: usize,
 }
 
 impl StreamId {
-    pub fn new(ms: u64, seq: Option<u64>, last_id: Self) -> Result<Self, &'static str> {
+    pub fn new(ms: usize, seq: Option<usize>, last_id: Self) -> Result<Self, &'static str> {
         let seq = seq.unwrap_or_else(|| {
             if ms == last_id.ms {
                 last_id.seq + 1
@@ -47,11 +47,11 @@ impl StreamId {
         Ok(Self { ms, seq })
     }
 
-    pub fn ms(&self) -> u64 {
+    pub fn ms(&self) -> usize {
         self.ms
     }
 
-    pub fn seq(&self) -> u64 {
+    pub fn seq(&self) -> usize {
         self.seq
     }
 }
@@ -66,7 +66,7 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn first(ms: u64, seq: Option<u64>, entry: StreamEntry) -> Result<Self, &'static str> {
+    pub fn first(ms: usize, seq: Option<usize>, entry: StreamEntry) -> Result<Self, &'static str> {
         let id = StreamId::new(ms, seq, StreamId::default())?;
 
         let entries = BTreeMap::from([(id, entry)]);
@@ -79,8 +79,8 @@ impl Stream {
 
     pub fn insert(
         &mut self,
-        ms: u64,
-        seq: Option<u64>,
+        ms: usize,
+        seq: Option<usize>,
         entry: StreamEntry,
     ) -> Result<StreamId, &'static str> {
         let id = StreamId::new(ms, seq, self.last_id)?;
@@ -89,6 +89,24 @@ impl Stream {
         self.last_id = id;
 
         Ok(id)
+    }
+
+    pub fn query(
+        &self,
+        start_ms: usize,
+        start_seq: Option<usize>,
+        end_ms: usize,
+        end_seq: Option<usize>,
+    ) -> Result<Vec<StreamEntry>, &'static str> {
+        let start = StreamId::new(start_ms, start_seq, self.last_id)?;
+        let end = StreamId::new(end_ms, end_seq, self.last_id)?;
+
+        Ok(self
+            .entries
+            .range(start..=end)
+            .map(|e| e.1)
+            .cloned()
+            .collect())
     }
 
     pub fn last_id(&self) -> StreamId {
