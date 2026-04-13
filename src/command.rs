@@ -93,7 +93,7 @@ pub enum Command {
         start_seq: Option<usize>,
         end_ms: usize,
         end_seq: Option<usize>,
-        sender: Sender<Result<Vec<Vec<(String, String)>>, &'static str>>,
+        sender: Sender<Result<Vec<(String, Vec<String>)>, &'static str>>,
     },
 }
 

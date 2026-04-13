@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Instant,
-    usize,
 };
 
 #[derive(Debug, Clone)]
@@ -49,7 +48,7 @@ impl StreamId {
     }
 
     // TODO: simpify the logic
-    fn from_parts(ms: usize, seq: Option<usize>, last_id: Self) -> Self {
+    fn from_parts(ms: usize, seq: Option<usize>) -> Self {
         let seq = seq.unwrap_or(usize::MAX);
         Self { ms, seq }
     }
@@ -104,15 +103,19 @@ impl Stream {
         start_seq: Option<usize>,
         end_ms: usize,
         end_seq: Option<usize>,
-    ) -> Result<Vec<StreamEntry>, &'static str> {
-        let start = StreamId::from_parts(start_ms, start_seq, self.last_id);
-        let end = StreamId::from_parts(end_ms, end_seq, self.last_id);
+    ) -> Result<Vec<(String, Vec<String>)>, &'static str> {
+        let start = StreamId::from_parts(start_ms, start_seq);
+        let end = StreamId::from_parts(end_ms, end_seq);
 
         Ok(self
             .entries
             .range(start..=end)
-            .map(|e| e.1)
-            .cloned()
+            .map(|(id, entry)| {
+                (
+                    format!("{}-{}", id.ms, id.seq),
+                    entry.iter().flat_map(|(k, v)| [k, v]).cloned().collect(),
+                )
+            })
             .collect())
     }
 
@@ -152,4 +155,39 @@ fn test_stream_insert() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn test_stream_query() {
+    let mut stream =
+        Stream::first(0, Some(1), vec![("pear".to_string(), "mango".to_string())]).unwrap();
+
+    stream
+        .insert(
+            0,
+            Some(2),
+            vec![("banana".to_string(), "pineapple".to_string())],
+        )
+        .unwrap();
+
+    stream
+        .insert(
+            0,
+            Some(3),
+            vec![("banana".to_string(), "raspberry".to_string())],
+        )
+        .unwrap();
+
+    let expected = vec![
+        (
+            "0-2".to_string(),
+            vec!["banana".to_string(), "pineapple".to_string()],
+        ),
+        (
+            "0-3".to_string(),
+            vec!["banana".to_string(), "raspberry".to_string()],
+        ),
+    ];
+
+    assert_eq!(expected, stream.query(0, Some(2), 0, Some(4)).unwrap());
 }

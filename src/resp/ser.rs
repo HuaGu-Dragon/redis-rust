@@ -156,7 +156,8 @@ impl ser::Serializer for &mut Serializer {
     }
 
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple> {
-        todo!()
+        self.output += &format!("*{len}\r\n");
+        Ok(self)
     }
 
     fn serialize_tuple_struct(
@@ -222,11 +223,11 @@ impl ser::SerializeTuple for &mut Serializer {
     where
         T: ?Sized + ser::Serialize,
     {
-        todo!()
+        value.serialize(&mut **self)
     }
 
     fn end(self) -> Result<Self::Ok> {
-        todo!()
+        Ok(())
     }
 }
 
