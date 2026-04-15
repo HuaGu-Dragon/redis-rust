@@ -47,9 +47,7 @@ impl StreamId {
         Ok(Self { ms, seq })
     }
 
-    // TODO: simpify the logic
-    fn from_parts(ms: usize, seq: Option<usize>) -> Self {
-        let seq = seq.unwrap_or(usize::MAX);
+    fn new_unchecked(ms: usize, seq: usize) -> Self {
         Self { ms, seq }
     }
 
@@ -100,12 +98,12 @@ impl Stream {
     pub fn query(
         &self,
         start_ms: usize,
-        start_seq: Option<usize>,
+        start_seq: usize,
         end_ms: usize,
-        end_seq: Option<usize>,
+        end_seq: usize,
     ) -> Result<Vec<(String, Vec<String>)>, &'static str> {
-        let start = StreamId::from_parts(start_ms, start_seq);
-        let end = StreamId::from_parts(end_ms, end_seq);
+        let start = StreamId::new_unchecked(start_ms, start_seq);
+        let end = StreamId::new_unchecked(end_ms, end_seq);
 
         Ok(self
             .entries
@@ -189,5 +187,5 @@ fn test_stream_query() {
         ),
     ];
 
-    assert_eq!(expected, stream.query(0, Some(2), 0, Some(4)).unwrap());
+    assert_eq!(expected, stream.query(0, 2, 0, 4).unwrap());
 }

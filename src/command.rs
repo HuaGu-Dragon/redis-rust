@@ -90,9 +90,9 @@ pub enum Command {
     Xrange {
         k: String,
         start_ms: usize,
-        start_seq: Option<usize>,
+        start_seq: usize,
         end_ms: usize,
-        end_seq: Option<usize>,
+        end_seq: usize,
         sender: Sender<Result<Vec<(String, Vec<String>)>, &'static str>>,
     },
 }

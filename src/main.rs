@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     time::{Duration, Instant},
+    usize,
 };
 
 use anyhow::{Context, anyhow};
@@ -676,8 +677,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let id = args.next().context("Parse id")?.to_string();
 
                         let mut fields = Vec::with_capacity(args.size_hint().0);
-                        let (ms, seq) =
-                            parse_id(&id, Mode::None).context("Parse id into (ms, seq)")?;
+                        let (ms, seq) = parse_id(&id).context("Parse id into (ms, seq)")?;
 
                         while let Some(key) = args.next() {
                             let value = args.next().context("Parse value")?.to_string();
@@ -720,9 +720,9 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         let end = args.next().context("Parse end")?.to_string();
 
                         let (start_ms, start_seq) =
-                            parse_id(&start, Mode::Start).context("Parse start id")?;
+                            parse_start_end_id(&start, true).context("Parse start id")?;
                         let (end_ms, end_seq) =
-                            parse_id(&end, Mode::End).context("Parse end id")?;
+                            parse_start_end_id(&end, false).context("Parse end id")?;
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -760,13 +760,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
     }
 }
 
-enum Mode {
-    None,
-    Start,
-    End,
-}
-
-fn parse_id(id: &str, mode: Mode) -> anyhow::Result<(usize, Option<usize>)> {
+fn parse_id(id: &str) -> anyhow::Result<(usize, Option<usize>)> {
     if id == "*" {
         Ok((
             std::time::SystemTime::now()
@@ -776,11 +770,7 @@ fn parse_id(id: &str, mode: Mode) -> anyhow::Result<(usize, Option<usize>)> {
             None,
         ))
     } else {
-        let (ms, seq) = match mode {
-            Mode::None => id.split_once('-').context("Invalid XADD id format")?,
-            Mode::Start => id.split_once('-').unwrap_or((id, "0")),
-            Mode::End => id.split_once('-').unwrap_or((id, "*")),
-        };
+        let (ms, seq) = id.split_once('-').context("Invalid XADD id format")?;
 
         let ms = if ms == "*" {
             std::time::SystemTime::now()
@@ -795,6 +785,29 @@ fn parse_id(id: &str, mode: Mode) -> anyhow::Result<(usize, Option<usize>)> {
             None
         } else {
             Some(seq.parse().context("Parse seq")?)
+        };
+
+        Ok((ms, seq))
+    }
+}
+
+fn parse_start_end_id(id: &str, is_start: bool) -> anyhow::Result<(usize, usize)> {
+    if id == "-" && is_start {
+        Ok((0, 0))
+    } else if id == "+" && !is_start {
+        Ok((usize::MAX, usize::MAX))
+    } else if id == "-" || id == "+" {
+        anyhow::bail!("Invalid ID: {} with is_start={}", id, is_start)
+    } else {
+        let (ms, seq) = id
+            .split_once('-')
+            .unwrap_or(if is_start { (id, "0") } else { (id, "*") });
+
+        let ms = ms.parse().context("Parse ms")?;
+        let seq = if seq == "*" {
+            usize::MAX
+        } else {
+            seq.parse().context("Parse seq")?
         };
 
         Ok((ms, seq))
