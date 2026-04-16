@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
-    usize,
 };
 
 use anyhow::{Context, anyhow};
@@ -864,22 +863,25 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         .context("Send XRANGE result")?;
                     }
                     xread if xread.eq_ignore_ascii_case("XREAD") => {
-                        let mut args = args;
-
-                        let timeout = match args[0] {
-                            streams if streams.eq_ignore_ascii_case("STREAMS") => None,
-                            block if block.eq_ignore_ascii_case("BLOCK") => {
-                                args = &args[1..];
-                                Some(args[0].parse().context("Parse timeout")?)
-                            }
-                            _ => anyhow::bail!(
+                        let (timeout, args) = if args[0].eq_ignore_ascii_case("BLOCK") {
+                            let t = args[1].parse::<u64>().context("Parse timeout")?;
+                            anyhow::ensure!(
+                                args.len() > 2 && args[2].eq_ignore_ascii_case("STREAMS"),
+                                "Expected STREAMS after BLOCK timeout"
+                            );
+                            (Some(t), &args[3..])
+                        } else if args[0].eq_ignore_ascii_case("STREAMS") {
+                            (None, &args[1..])
+                        } else {
+                            anyhow::bail!(
                                 "XREAD requires the first argument to be 'streams' or 'block'"
-                            ),
+                            );
                         };
 
-                        let args = &args[1..];
-
-                        anyhow::ensure!(args.len() % 2 == 0);
+                        anyhow::ensure!(
+                            args.len() % 2 == 0,
+                            "XREAD requires an even number of arguments"
+                        );
 
                         let (k, ids) = args.split_at(args.len() / 2);
 
@@ -905,19 +907,20 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         {
                             let duration = std::time::Duration::from_millis(timeout.unwrap());
                             match tokio::time::timeout(duration, rx).await {
-                                Ok(v) => v.context("Receive XREAD result"),
-                                Err(_) => Err(anyhow!("did not receive value in time")),
-                            }?
+                                Ok(v) => Some(v.context("Receive XREAD result")?),
+                                Err(_) => None,
+                            }
                         } else {
-                            rx.await.context("Receive XREAD result")?
+                            Some(rx.await.context("Receive XREAD result")?)
+                        };
+
+                        let response = match result {
+                            Some(res) => &to_string(&res).context("Serialize XREAD result")?,
+                            None => "$-1\r\n",
                         };
 
                         stream
-                            .write_all(
-                                to_string(&result)
-                                    .context("Serialize XREAD result")?
-                                    .as_bytes(),
-                            )
+                            .write_all(response.as_bytes())
                             .await
                             .context("Send XREAD result")?;
                     }
