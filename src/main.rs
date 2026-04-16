@@ -774,7 +774,10 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         .context("Send XRANGE result")?;
                     }
                     xread if xread.eq_ignore_ascii_case("XREAD") => {
-                        anyhow::ensure!(args[0] == "STREAMS");
+                        anyhow::ensure!(
+                            args[0].eq_ignore_ascii_case("streams"),
+                            "XREAD requires the first argument to be 'streams'"
+                        );
 
                         let args = &args[1..];
 
