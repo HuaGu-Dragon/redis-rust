@@ -96,9 +96,10 @@ pub enum Command {
         sender: Sender<Result<Vec<(String, Vec<String>)>, &'static str>>,
     },
     Xread {
+        block: bool,
         k: Vec<String>,
         ids: Vec<(usize, usize)>,
-        sender: Sender<Result<Vec<(String, Vec<(String, Vec<String>)>)>, &'static str>>,
+        sender: Sender<Vec<(String, Vec<(String, Vec<String>)>)>>,
     },
 }
 

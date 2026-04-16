@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
+    usize,
 };
 
 use anyhow::{Context, anyhow};
@@ -20,7 +22,14 @@ mod command;
 mod db;
 mod resp;
 
-type WaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<String>>>>;
+type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<String>>>>;
+
+#[derive(Default)]
+struct StreamWaiter {
+    last_id: (usize, usize),
+    sender:
+        Arc<Mutex<Option<tokio::sync::oneshot::Sender<Vec<(String, Vec<(String, Vec<String>)>)>>>>>,
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -34,7 +43,8 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(async move {
         let mut cache: HashMap<String, DbValue> = HashMap::new();
-        let mut blocked_client: HashMap<String, WaitQueue> = HashMap::new();
+        let mut blocked_list_client: HashMap<String, ListWaitQueue> = HashMap::new();
+        let mut blocked_stream_client: HashMap<String, Vec<StreamWaiter>> = HashMap::new();
 
         while let Some(ty) = rx.recv().await {
             match ty {
@@ -123,12 +133,12 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
 
-                    handle_waiters(
+                    handle_list_waiters(
                         &mut cache
                             .get_mut(&k)
                             .expect("We know there must have a queue here")
                             .data,
-                        &mut blocked_client,
+                        &mut blocked_list_client,
                         &k,
                     );
                 }
@@ -156,12 +166,12 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
 
-                    handle_waiters(
+                    handle_list_waiters(
                         &mut cache
                             .get_mut(&k)
                             .expect("We know there must have a queue here")
                             .data,
-                        &mut blocked_client,
+                        &mut blocked_list_client,
                         &k,
                     );
                 }
@@ -242,12 +252,12 @@ async fn main() -> anyhow::Result<()> {
                             if let Some(s) = item {
                                 sender.send(Ok(vec![k, s])).expect("the receiver drop")
                             } else {
-                                blocked_client.entry(k).or_default().push_back(sender);
+                                blocked_list_client.entry(k).or_default().push_back(sender);
                             }
                         }
                         _ => todo!(),
                     },
-                    Entry::Vacant(_) => blocked_client.entry(k).or_default().push_back(sender),
+                    Entry::Vacant(_) => blocked_list_client.entry(k).or_default().push_back(sender),
                 },
                 Command::LLen { k, sender } => match cache.get(&k) {
                     Some(v) => match v.data {
@@ -264,33 +274,52 @@ async fn main() -> anyhow::Result<()> {
                     seq,
                     fields,
                     sender,
-                } => match cache.entry(k) {
-                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::Stream(ref mut stream) => match stream.insert(ms, seq, fields) {
-                            Ok(id) => sender.send(Ok(format!("{}-{}", id.ms(), id.seq()))),
-                            Err(e) => sender.send(Err(e)),
+                } =>
+                // TODO: avoid cloning
+                {
+                    match cache.entry(k.clone()) {
+                        Entry::Occupied(mut occupied_entry) => {
+                            match occupied_entry.get_mut().data {
+                                DataType::Stream(ref mut stream) => {
+                                    match stream.insert(ms, seq, fields) {
+                                        Ok(id) => {
+                                            handle_stream_waiters(
+                                                stream,
+                                                &mut blocked_stream_client,
+                                                &k[..],
+                                            );
+
+                                            sender.send(Ok(format!("{}-{}", id.ms(), id.seq())))
+                                        }
+                                        Err(e) => sender.send(Err(e)),
+                                    }
+                                    .expect("the receiver drop")
+                                }
+                                _ => todo!(),
+                            }
+                        }
+                        Entry::Vacant(vacant_entry) => match Stream::first(ms, seq, fields) {
+                            Ok(data) => {
+                                let msg = sender.send(Ok(format!(
+                                    "{}-{}",
+                                    data.last_id().ms(),
+                                    data.last_id().seq()
+                                )));
+
+                                handle_stream_waiters(&data, &mut blocked_stream_client, &k[..]);
+
+                                vacant_entry.insert(DbValue {
+                                    data: DataType::Stream(data),
+                                    expiry: None,
+                                });
+
+                                msg
+                            }
+                            Err(s) => sender.send(Err(s)),
                         }
                         .expect("the receiver drop"),
-                        _ => todo!(),
-                    },
-                    Entry::Vacant(vacant_entry) => match Stream::first(ms, seq, fields) {
-                        Ok(data) => {
-                            let msg = sender.send(Ok(format!(
-                                "{}-{}",
-                                data.last_id().ms(),
-                                data.last_id().seq()
-                            )));
-
-                            vacant_entry.insert(DbValue {
-                                data: DataType::Stream(data),
-                                expiry: None,
-                            });
-                            msg
-                        }
-                        Err(s) => sender.send(Err(s)),
                     }
-                    .expect("the receiver drop"),
-                },
+                }
                 Command::Xrange {
                     k,
                     start_ms,
@@ -308,25 +337,49 @@ async fn main() -> anyhow::Result<()> {
                     }
                     _ => todo!(),
                 },
-                Command::Xread { k, ids, sender } => {
-                    let results = k.iter().zip(ids.iter()).map(|(key, &(ms, seq))| {
-                        match cache.get_mut(key) {
-                            Some(DbValue {
-                                data: DataType::Stream(stream),
-                                ..
-                            }) => {
-                                // seq is inclusive, so we need to add 1 to make it exclusive
-                                let entries =
-                                    stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX);
-                                (key.clone(), entries)
+                Command::Xread {
+                    block,
+                    k,
+                    ids,
+                    sender,
+                } => {
+                    let results = k
+                        .iter()
+                        .zip(ids.iter())
+                        .filter_map(|(key, &(ms, seq))| {
+                            let entries = match cache.get_mut(key) {
+                                Some(DbValue {
+                                    data: DataType::Stream(stream),
+                                    ..
+                                }) => {
+                                    // seq is inclusive, so we need to add 1 to make it exclusive
+                                    stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX)
+                                }
+                                _ => return None,
+                            };
+                            if !entries.is_empty() {
+                                Some((key.clone(), entries))
+                            } else {
+                                None
                             }
-                            _ => todo!(),
-                        }
-                    });
+                        })
+                        .collect::<Vec<_>>();
 
-                    sender
-                        .send(Ok(results.collect()))
-                        .expect("the receiver drop");
+                    if !block || !results.is_empty() {
+                        let _ = sender.send(results);
+                    } else {
+                        let sender = Arc::new(Mutex::new(Some(sender)));
+
+                        for (key, id) in k.into_iter().zip(ids.into_iter()) {
+                            blocked_stream_client
+                                .entry(key)
+                                .or_default()
+                                .push(StreamWaiter {
+                                    last_id: id,
+                                    sender: sender.clone(),
+                                });
+                        }
+                    }
                 }
             };
         }
@@ -339,7 +392,11 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-fn handle_waiters(cache: &mut DataType, blocked_clients: &mut HashMap<String, WaitQueue>, k: &str) {
+fn handle_list_waiters(
+    cache: &mut DataType,
+    blocked_clients: &mut HashMap<String, ListWaitQueue>,
+    k: &str,
+) {
     match cache {
         DataType::List(items) => {
             if let Some(queue) = blocked_clients.get_mut(k) {
@@ -363,6 +420,39 @@ fn handle_waiters(cache: &mut DataType, blocked_clients: &mut HashMap<String, Wa
             }
         }
         _ => todo!(),
+    }
+}
+
+fn handle_stream_waiters(
+    stream: &Stream,
+    blocked_clients: &mut HashMap<String, Vec<StreamWaiter>>,
+    k: &str,
+) {
+    if let Some(waiters) = blocked_clients.get_mut(k) {
+        waiters.retain(|waiter| {
+            let mut sender_guard = waiter.sender.lock().unwrap();
+
+            if sender_guard.is_none() {
+                return false;
+            }
+
+            let (ms, seq) = waiter.last_id;
+
+            let entries = stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX);
+
+            if !entries.is_empty() {
+                if let Some(sender) = sender_guard.take() {
+                    let _ = sender.send(vec![(k.to_string(), entries)]);
+                }
+                false
+            } else {
+                true
+            }
+        });
+
+        if waiters.is_empty() {
+            blocked_clients.remove(k);
+        }
     }
 }
 
@@ -774,10 +864,18 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         .context("Send XRANGE result")?;
                     }
                     xread if xread.eq_ignore_ascii_case("XREAD") => {
-                        anyhow::ensure!(
-                            args[0].eq_ignore_ascii_case("streams"),
-                            "XREAD requires the first argument to be 'streams'"
-                        );
+                        let mut args = args;
+
+                        let timeout = match args[0] {
+                            streams if streams.eq_ignore_ascii_case("STREAMS") => None,
+                            block if block.eq_ignore_ascii_case("BLOCK") => {
+                                args = &args[1..];
+                                Some(args[0].parse().context("Parse timeout")?)
+                            }
+                            _ => anyhow::bail!(
+                                "XREAD requires the first argument to be 'streams' or 'block'"
+                            ),
+                        };
 
                         let args = &args[1..];
 
@@ -794,6 +892,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         sender
                             .send(Command::Xread {
+                                block: timeout.is_some(),
                                 k: k.iter().map(|k| k.to_string()).collect(),
                                 ids,
                                 sender: tx,
@@ -801,19 +900,26 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             .await
                             .context("Send XREAD request")?;
 
-                        let result = rx.await.context("Receive XREAD result")?;
+                        let result = if let Some(n) = timeout
+                            && n != 0
+                        {
+                            let duration = std::time::Duration::from_millis(timeout.unwrap());
+                            match tokio::time::timeout(duration, rx).await {
+                                Ok(v) => v.context("Receive XREAD result"),
+                                Err(_) => Err(anyhow!("did not receive value in time")),
+                            }?
+                        } else {
+                            rx.await.context("Receive XREAD result")?
+                        };
 
-                        match result {
-                            Ok(s) => {
-                                stream
-                                    .write_all(
-                                        to_string(&s).context("Serialize XREAD result")?.as_bytes(),
-                                    )
-                                    .await
-                            }
-                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
-                        }
-                        .context("Send XREAD result")?;
+                        stream
+                            .write_all(
+                                to_string(&result)
+                                    .context("Serialize XREAD result")?
+                                    .as_bytes(),
+                            )
+                            .await
+                            .context("Send XREAD result")?;
                     }
                     _ => todo!(),
                 },
