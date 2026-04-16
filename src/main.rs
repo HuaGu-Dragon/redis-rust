@@ -916,7 +916,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         let response = match result {
                             Some(res) => &to_string(&res).context("Serialize XREAD result")?,
-                            None => "$-1\r\n",
+                            None => "*-1\r\n",
                         };
 
                         stream
