@@ -304,26 +304,29 @@ async fn main() -> anyhow::Result<()> {
                         ..
                     }) => {
                         let res = stream.query(start_ms, start_seq, end_ms, end_seq);
-                        sender.send(res).expect("the receiver drop");
+                        sender.send(Ok(res)).expect("the receiver drop");
                     }
                     _ => todo!(),
                 },
                 Command::Xread { k, ids, sender } => {
-                    let results =
-                        k.iter()
-                            .zip(ids.iter())
-                            .map(|(k, &(ms, seq))| match cache.get_mut(k) {
-                                Some(DbValue {
-                                    data: DataType::Stream(stream),
-                                    ..
-                                }) => {
-                                    // seq is inclusive, so we need to add 1 to make it exclusive
-                                    stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX)
-                                }
-                                _ => todo!(),
-                            });
+                    let results = k.iter().zip(ids.iter()).map(|(key, &(ms, seq))| {
+                        match cache.get_mut(key) {
+                            Some(DbValue {
+                                data: DataType::Stream(stream),
+                                ..
+                            }) => {
+                                // seq is inclusive, so we need to add 1 to make it exclusive
+                                let entries =
+                                    stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX);
+                                (key.clone(), entries)
+                            }
+                            _ => todo!(),
+                        }
+                    });
 
-                    sender.send(results.collect()).expect("the receiver drop");
+                    sender
+                        .send(Ok(results.collect()))
+                        .expect("the receiver drop");
                 }
             };
         }
@@ -760,13 +763,15 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             Ok(s) => {
                                 stream
                                     .write_all(
-                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                        to_string(&s)
+                                            .context("Serialize XRANGE result")?
+                                            .as_bytes(),
                                     )
                                     .await
                             }
                             Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
                         }
-                        .context("Send XADD result")?;
+                        .context("Send XRANGE result")?;
                     }
                     xread if xread.eq_ignore_ascii_case("XREAD") => {
                         anyhow::ensure!(args[0] == "STREAMS");
@@ -779,7 +784,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         let ids = ids
                             .iter()
-                            .map(|id| parse_start_end_id(id, false))
+                            .map(|id| parse_start_end_id(id, true))
                             .collect::<anyhow::Result<Vec<_>>>()?;
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -799,13 +804,13 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             Ok(s) => {
                                 stream
                                     .write_all(
-                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                        to_string(&s).context("Serialize XREAD result")?.as_bytes(),
                                     )
                                     .await
                             }
                             Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
                         }
-                        .context("Send XADD result")?;
+                        .context("Send XREAD result")?;
                     }
                     _ => todo!(),
                 },

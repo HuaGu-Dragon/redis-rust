@@ -101,12 +101,11 @@ impl Stream {
         start_seq: usize,
         end_ms: usize,
         end_seq: usize,
-    ) -> Result<Vec<(String, Vec<String>)>, &'static str> {
+    ) -> Vec<(String, Vec<String>)> {
         let start = StreamId::new_unchecked(start_ms, start_seq);
         let end = StreamId::new_unchecked(end_ms, end_seq);
 
-        Ok(self
-            .entries
+        self.entries
             .range(start..=end)
             .map(|(id, entry)| {
                 (
@@ -114,7 +113,7 @@ impl Stream {
                     entry.iter().flat_map(|(k, v)| [k, v]).cloned().collect(),
                 )
             })
-            .collect())
+            .collect()
     }
 
     pub fn last_id(&self) -> StreamId {
@@ -187,5 +186,5 @@ fn test_stream_query() {
         ),
     ];
 
-    assert_eq!(expected, stream.query(0, 2, 0, 4).unwrap());
+    assert_eq!(expected, stream.query(0, 2, 0, 4));
 }

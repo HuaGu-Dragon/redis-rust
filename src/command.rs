@@ -98,7 +98,7 @@ pub enum Command {
     Xread {
         k: Vec<String>,
         ids: Vec<(usize, usize)>,
-        sender: Sender<Result<Vec<Vec<(String, Vec<String>)>>, &'static str>>,
+        sender: Sender<Result<Vec<(String, Vec<(String, Vec<String>)>)>, &'static str>>,
     },
 }
 
