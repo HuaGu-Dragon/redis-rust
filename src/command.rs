@@ -95,6 +95,11 @@ pub enum Command {
         end_seq: usize,
         sender: Sender<Result<Vec<(String, Vec<String>)>, &'static str>>,
     },
+    Xread {
+        k: Vec<String>,
+        ids: Vec<(usize, usize)>,
+        sender: Sender<Result<Vec<Vec<(String, Vec<String>)>>, &'static str>>,
+    },
 }
 
 pub enum SetField {

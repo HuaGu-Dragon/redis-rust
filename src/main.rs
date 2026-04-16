@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     time::{Duration, Instant},
-    usize,
 };
 
 use anyhow::{Context, anyhow};
@@ -305,10 +304,27 @@ async fn main() -> anyhow::Result<()> {
                         ..
                     }) => {
                         let res = stream.query(start_ms, start_seq, end_ms, end_seq);
-                        sender.send(res).expect("the reveiver drop");
+                        sender.send(res).expect("the receiver drop");
                     }
                     _ => todo!(),
                 },
+                Command::Xread { k, ids, sender } => {
+                    let results =
+                        k.iter()
+                            .zip(ids.iter())
+                            .map(|(k, &(ms, seq))| match cache.get_mut(k) {
+                                Some(DbValue {
+                                    data: DataType::Stream(stream),
+                                    ..
+                                }) => {
+                                    // seq is inclusive, so we need to add 1 to make it exclusive
+                                    stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX)
+                                }
+                                _ => todo!(),
+                            });
+
+                    sender.send(results.collect()).expect("the receiver drop");
+                }
             };
         }
     });
@@ -739,6 +755,45 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             .context("Send XRRANGE request")?;
 
                         let result = rx.await.context("Receive XRANGE result")?;
+
+                        match result {
+                            Ok(s) => {
+                                stream
+                                    .write_all(
+                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
+                                    )
+                                    .await
+                            }
+                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
+                        }
+                        .context("Send XADD result")?;
+                    }
+                    xread if xread.eq_ignore_ascii_case("XREAD") => {
+                        anyhow::ensure!(args[0] == "STREAMS");
+
+                        let args = &args[1..];
+
+                        anyhow::ensure!(args.len() % 2 == 0);
+
+                        let (k, ids) = args.split_at(args.len() / 2);
+
+                        let ids = ids
+                            .iter()
+                            .map(|id| parse_start_end_id(id, false))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+
+                        sender
+                            .send(Command::Xread {
+                                k: k.iter().map(|k| k.to_string()).collect(),
+                                ids,
+                                sender: tx,
+                            })
+                            .await
+                            .context("Send XREAD request")?;
+
+                        let result = rx.await.context("Receive XREAD result")?;
 
                         match result {
                             Ok(s) => {
