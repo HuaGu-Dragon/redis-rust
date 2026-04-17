@@ -371,16 +371,20 @@ async fn main() -> anyhow::Result<()> {
                         let sender = Arc::new(Mutex::new(Some(sender)));
 
                         for (key, id) in k.into_iter().zip(ids.into_iter()) {
-                            let id = id.unwrap_or_else(|| match cache.get(&key) {
-                                Some(DbValue {
-                                    data: DataType::Stream(stream),
-                                    ..
-                                }) => {
-                                    let id = stream.last_id();
-                                    (id.ms(), id.seq().saturating_add(1))
+                            let id = if let Some(id) = id {
+                                (id.0, id.1.saturating_add(1))
+                            } else {
+                                match cache.get(&key) {
+                                    Some(DbValue {
+                                        data: DataType::Stream(stream),
+                                        ..
+                                    }) => {
+                                        let id = stream.last_id();
+                                        (id.ms(), id.seq().saturating_add(1))
+                                    }
+                                    _ => (0, 0),
                                 }
-                                _ => (0, 0),
-                            });
+                            };
 
                             blocked_stream_client
                                 .entry(key)
