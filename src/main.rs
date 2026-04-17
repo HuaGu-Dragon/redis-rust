@@ -25,7 +25,7 @@ type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<St
 
 #[derive(Default)]
 struct StreamWaiter {
-    last_id: (usize, usize),
+    id: (usize, usize),
     sender:
         Arc<Mutex<Option<tokio::sync::oneshot::Sender<Vec<(String, Vec<(String, Vec<String>)>)>>>>>,
 }
@@ -345,7 +345,8 @@ async fn main() -> anyhow::Result<()> {
                     let results = k
                         .iter()
                         .zip(ids.iter())
-                        .filter_map(|(key, &(ms, seq))| {
+                        .filter_map(|(key, &id)| {
+                            let (ms, seq) = id?;
                             let entries = match cache.get_mut(key) {
                                 Some(DbValue {
                                     data: DataType::Stream(stream),
@@ -370,11 +371,22 @@ async fn main() -> anyhow::Result<()> {
                         let sender = Arc::new(Mutex::new(Some(sender)));
 
                         for (key, id) in k.into_iter().zip(ids.into_iter()) {
+                            let id = id.unwrap_or_else(|| match cache.get(&key) {
+                                Some(DbValue {
+                                    data: DataType::Stream(stream),
+                                    ..
+                                }) => {
+                                    let id = stream.last_id();
+                                    (id.ms(), id.seq().saturating_add(1))
+                                }
+                                _ => (0, 0),
+                            });
+
                             blocked_stream_client
                                 .entry(key)
                                 .or_default()
                                 .push(StreamWaiter {
-                                    last_id: id,
+                                    id,
                                     sender: sender.clone(),
                                 });
                         }
@@ -435,9 +447,9 @@ fn handle_stream_waiters(
                 return false;
             }
 
-            let (ms, seq) = waiter.last_id;
+            let (ms, seq) = waiter.id;
 
-            let entries = stream.query(ms, seq.saturating_add(1), usize::MAX, usize::MAX);
+            let entries = stream.query(ms, seq, usize::MAX, usize::MAX);
 
             if !entries.is_empty() {
                 if let Some(sender) = sender_guard.take() {
@@ -887,7 +899,7 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
 
                         let ids = ids
                             .iter()
-                            .map(|id| parse_start_end_id(id, true))
+                            .map(|id| parse_xread_id(id))
                             .collect::<anyhow::Result<Vec<_>>>()?;
 
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -984,4 +996,18 @@ fn parse_start_end_id(id: &str, is_start: bool) -> anyhow::Result<(usize, usize)
 
         Ok((ms, seq))
     }
+}
+
+fn parse_xread_id(id: &str) -> anyhow::Result<Option<(usize, usize)>> {
+    if id == "$" {
+        return Ok(None);
+    }
+    let Some((ms, seq)) = id.split_once('-') else {
+        anyhow::bail!("Invalid ID: {}", id)
+    };
+
+    let ms = ms.parse().context("Parse ms")?;
+    let seq = seq.parse().context("Parse seq")?;
+
+    Ok(Some((ms, seq)))
 }
