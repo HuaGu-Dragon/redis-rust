@@ -101,6 +101,10 @@ pub enum Command {
         ids: Vec<Option<(usize, usize)>>,
         sender: Sender<Vec<(String, Vec<(String, Vec<String>)>)>>,
     },
+    Incr {
+        k: String,
+        sender: Sender<Result<usize, ()>>,
+    },
 }
 
 pub enum SetField {

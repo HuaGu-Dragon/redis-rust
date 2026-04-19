@@ -20,6 +20,8 @@ use crate::{
 mod command;
 mod db;
 mod resp;
+mod stream;
+mod transactions;
 
 type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<String>>>>;
 
@@ -47,6 +49,24 @@ async fn main() -> anyhow::Result<()> {
 
         while let Some(ty) = rx.recv().await {
             match ty {
+                Command::Incr { k, sender } => match cache.entry(k) {
+                    Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
+                        DataType::String(ref mut s) if let Ok(i) = s.parse::<usize>() => {
+                            let i = i + 1;
+                            *s = format!("{i}");
+                            sender.send(Ok(i))
+                        }
+                        _ => sender.send(Err(())),
+                    },
+                    Entry::Vacant(vacant_entry) => {
+                        vacant_entry.insert(DbValue {
+                            data: DataType::String("1".to_string()),
+                            expiry: None,
+                        });
+                        sender.send(Ok(1))
+                    }
+                }
+                .expect("the receiver drop"),
                 Command::Type { k, sender } => match cache.get(&k) {
                     Some(t) => match t.data {
                         DataType::String(_) => sender.send("string"),
@@ -471,7 +491,7 @@ fn handle_stream_waiters(
     }
 }
 
-async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Result<()> {
+async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
     let mut buf = [0; 1024];
     loop {
         let n = stream
@@ -594,6 +614,11 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                             .write_all(format!("+{result}\r\n").as_bytes())
                             .await
                             .context("Send TYPE result")?;
+                    }
+                    incr if incr.eq_ignore_ascii_case("INCR") => {
+                        crate::transactions::handler::handle_incr(arg1, &mut sender, &mut stream)
+                            .await
+                            .context("handle INCR")?;
                     }
                     _ => todo!(),
                 },
@@ -795,150 +820,19 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
                         .context("Send BLPOP result")?;
                     }
                     xadd if xadd.eq_ignore_ascii_case("XADD") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-                        let id = args.next().context("Parse id")?.to_string();
-
-                        let mut fields = Vec::with_capacity(args.size_hint().0);
-                        let (ms, seq) = parse_id(&id).context("Parse id into (ms, seq)")?;
-
-                        while let Some(key) = args.next() {
-                            let value = args.next().context("Parse value")?.to_string();
-                            fields.push((key.to_string(), value));
-                        }
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::Xadd {
-                                k,
-                                ms,
-                                seq,
-                                fields,
-                                sender: tx,
-                            })
+                        crate::stream::handler::handle_xadd(args, &mut sender, &mut stream)
                             .await
-                            .context("Send XADD request")?;
-
-                        let result = rx.await.context("Receive XADD result")?;
-
-                        match result {
-                            Ok(s) => {
-                                stream
-                                    .write_all(
-                                        to_string(&s).context("Serialize XADD result")?.as_bytes(),
-                                    )
-                                    .await
-                            }
-                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
-                        }
-                        .context("Send XADD result")?;
+                            .context("handle XADD")?
                     }
                     xrange if xrange.eq_ignore_ascii_case("XRANGE") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-
-                        let start = args.next().context("Parse start")?.to_string();
-                        let end = args.next().context("Parse end")?.to_string();
-
-                        let (start_ms, start_seq) =
-                            parse_start_end_id(&start, true).context("Parse start id")?;
-                        let (end_ms, end_seq) =
-                            parse_start_end_id(&end, false).context("Parse end id")?;
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::Xrange {
-                                k,
-                                start_ms,
-                                start_seq,
-                                end_ms,
-                                end_seq,
-                                sender: tx,
-                            })
+                        crate::stream::handler::handle_xrange(args, &mut sender, &mut stream)
                             .await
-                            .context("Send XRRANGE request")?;
-
-                        let result = rx.await.context("Receive XRANGE result")?;
-
-                        match result {
-                            Ok(s) => {
-                                stream
-                                    .write_all(
-                                        to_string(&s)
-                                            .context("Serialize XRANGE result")?
-                                            .as_bytes(),
-                                    )
-                                    .await
-                            }
-                            Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
-                        }
-                        .context("Send XRANGE result")?;
+                            .context("handle XRANGE")?
                     }
                     xread if xread.eq_ignore_ascii_case("XREAD") => {
-                        let (timeout, args) = if args[0].eq_ignore_ascii_case("BLOCK") {
-                            let t = args[1].parse::<u64>().context("Parse timeout")?;
-                            anyhow::ensure!(
-                                args.len() > 2 && args[2].eq_ignore_ascii_case("STREAMS"),
-                                "Expected STREAMS after BLOCK timeout"
-                            );
-                            (Some(t), &args[3..])
-                        } else if args[0].eq_ignore_ascii_case("STREAMS") {
-                            (None, &args[1..])
-                        } else {
-                            anyhow::bail!(
-                                "XREAD requires the first argument to be 'streams' or 'block'"
-                            );
-                        };
-
-                        anyhow::ensure!(
-                            args.len() % 2 == 0,
-                            "XREAD requires an even number of arguments"
-                        );
-
-                        let (k, ids) = args.split_at(args.len() / 2);
-
-                        let ids = ids
-                            .iter()
-                            .map(|id| parse_xread_id(id))
-                            .collect::<anyhow::Result<Vec<_>>>()?;
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::Xread {
-                                block: timeout.is_some(),
-                                k: k.iter().map(|k| k.to_string()).collect(),
-                                ids,
-                                sender: tx,
-                            })
+                        crate::stream::handler::handle_xread(args, &mut sender, &mut stream)
                             .await
-                            .context("Send XREAD request")?;
-
-                        let result = if let Some(n) = timeout
-                            && n != 0
-                        {
-                            let duration = std::time::Duration::from_millis(timeout.unwrap());
-                            match tokio::time::timeout(duration, rx).await {
-                                Ok(v) => Some(v.context("Receive XREAD result")?),
-                                Err(_) => None,
-                            }
-                        } else {
-                            Some(rx.await.context("Receive XREAD result")?)
-                        };
-
-                        let response = match result {
-                            Some(res) => &to_string(&res).context("Serialize XREAD result")?,
-                            None => "*-1\r\n",
-                        };
-
-                        stream
-                            .write_all(response.as_bytes())
-                            .await
-                            .context("Send XREAD result")?;
+                            .context("handle XREAD")?
                     }
                     _ => todo!(),
                 },
@@ -946,72 +840,4 @@ async fn handle(mut stream: TcpStream, sender: Sender<Command>) -> anyhow::Resul
             },
         }
     }
-}
-
-fn parse_id(id: &str) -> anyhow::Result<(usize, Option<usize>)> {
-    if id == "*" {
-        Ok((
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .context("Get System Time")?
-                .as_millis() as usize,
-            None,
-        ))
-    } else {
-        let (ms, seq) = id.split_once('-').context("Invalid XADD id format")?;
-
-        let ms = if ms == "*" {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .context("Get System Timme")?
-                .as_millis() as usize
-        } else {
-            ms.parse().context("Parse ms")?
-        };
-
-        let seq = if seq == "*" {
-            None
-        } else {
-            Some(seq.parse().context("Parse seq")?)
-        };
-
-        Ok((ms, seq))
-    }
-}
-
-fn parse_start_end_id(id: &str, is_start: bool) -> anyhow::Result<(usize, usize)> {
-    if id == "-" && is_start {
-        Ok((0, 0))
-    } else if id == "+" && !is_start {
-        Ok((usize::MAX, usize::MAX))
-    } else if id == "-" || id == "+" {
-        anyhow::bail!("Invalid ID: {} with is_start={}", id, is_start)
-    } else {
-        let (ms, seq) = id
-            .split_once('-')
-            .unwrap_or(if is_start { (id, "0") } else { (id, "*") });
-
-        let ms = ms.parse().context("Parse ms")?;
-        let seq = if seq == "*" {
-            usize::MAX
-        } else {
-            seq.parse().context("Parse seq")?
-        };
-
-        Ok((ms, seq))
-    }
-}
-
-fn parse_xread_id(id: &str) -> anyhow::Result<Option<(usize, usize)>> {
-    if id == "$" {
-        return Ok(None);
-    }
-    let Some((ms, seq)) = id.split_once('-') else {
-        anyhow::bail!("Invalid ID: {}", id)
-    };
-
-    let ms = ms.parse().context("Parse ms")?;
-    let seq = seq.parse().context("Parse seq")?;
-
-    Ok(Some((ms, seq)))
 }
