@@ -51,10 +51,20 @@ async fn main() -> anyhow::Result<()> {
             match ty {
                 Command::Incr { k, sender } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
-                        DataType::String(ref mut s) if let Ok(i) = s.parse::<usize>() => {
-                            let i = i + 1;
-                            *s = format!("{i}");
-                            sender.send(Ok(i))
+                        // TODO: codecrafter recently only support rust 1.94.1
+                        // DataType::String(ref mut s) if let Ok(i) = s.parse::<usize>() => {
+                        //     let i = i + 1;
+                        //     *s = format!("{i}");
+                        //     sender.send(Ok(i))
+                        // }
+                        DataType::String(ref mut s) => {
+                            if let Ok(i) = s.parse::<usize>() {
+                                let i = i + 1;
+                                *s = format!("{i}");
+                                sender.send(Ok(i))
+                            } else {
+                                sender.send(Err(()))
+                            }
                         }
                         _ => sender.send(Err(())),
                     },
