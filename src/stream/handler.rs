@@ -2,7 +2,7 @@ use anyhow::Context;
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::mpsc::Sender};
 
 use crate::{
-    command::Command,
+    command::{Command, ParseCommand},
     resp::ser::to_string,
     stream::{parse_id, parse_start_end_id, parse_xread_id},
 };
@@ -28,27 +28,16 @@ pub async fn handle_xadd(
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
-        .send(Command::Xadd {
-            k,
-            ms,
-            seq,
-            fields,
-            sender: tx,
-        })
+        .send(Command::new(ParseCommand::Xadd { k, ms, seq, fields }, tx))
         .await
         .context("Send XADD request")?;
 
     let result = rx.await.context("Receive XADD result")?;
 
-    match result {
-        Ok(s) => {
-            stream
-                .write_all(to_string(&s).context("Serialize XADD result")?.as_bytes())
-                .await
-        }
-        Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
-    }
-    .context("Send XADD result")
+    stream
+        .write_all(result.as_bytes())
+        .await
+        .context("Send XADD result")
 }
 
 pub async fn handle_xrange(
@@ -69,28 +58,25 @@ pub async fn handle_xrange(
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
-        .send(Command::Xrange {
-            k,
-            start_ms,
-            start_seq,
-            end_ms,
-            end_seq,
-            sender: tx,
-        })
+        .send(Command::new(
+            ParseCommand::Xrange {
+                k,
+                start_ms,
+                start_seq,
+                end_ms,
+                end_seq,
+            },
+            tx,
+        ))
         .await
         .context("Send XRRANGE request")?;
 
     let result = rx.await.context("Receive XRANGE result")?;
 
-    match result {
-        Ok(s) => {
-            stream
-                .write_all(to_string(&s).context("Serialize XRANGE result")?.as_bytes())
-                .await
-        }
-        Err(e) => stream.write_all(format!("-{e}\r\n").as_bytes()).await,
-    }
-    .context("Send XRANGE result")
+    stream
+        .write_all(result.as_bytes())
+        .await
+        .context("Send XRANGE result")
 }
 
 pub async fn handle_xread(
@@ -126,12 +112,14 @@ pub async fn handle_xread(
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
-        .send(Command::Xread {
-            block: timeout.is_some(),
-            k: k.iter().map(|k| k.to_string()).collect(),
-            ids,
-            sender: tx,
-        })
+        .send(Command::new(
+            ParseCommand::Xread {
+                block: timeout.is_some(),
+                k: k.iter().map(|k| k.to_string()).collect(),
+                ids,
+            },
+            tx,
+        ))
         .await
         .context("Send XREAD request")?;
 
@@ -148,8 +136,8 @@ pub async fn handle_xread(
     };
 
     let response = match result {
-        Some(res) => &to_string(&res).context("Serialize XREAD result")?,
-        None => "*-1\r\n",
+        Some(res) => res,
+        None => "*-1\r\n".into(),
     };
 
     stream

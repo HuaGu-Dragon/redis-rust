@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{borrow::Cow, fmt::Display};
 
 use serde::Deserialize;
 use tokio::sync::oneshot::Sender;
@@ -12,7 +12,7 @@ pub enum Ty<'a> {
     Array(Vec<&'a str>),
 }
 
-impl<'a> Display for Ty<'a> {
+impl Display for Ty<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ty::String(s) => write!(f, "{s}"),
@@ -32,60 +32,49 @@ impl<'a> Display for Ty<'a> {
     }
 }
 
-pub enum Command {
+pub enum ParseCommand {
     Get {
-        arg: String,
-        sender: Sender<anyhow::Result<String>>,
+        k: String,
     },
     Set {
         k: String,
         v: String,
         field: Option<SetField>,
-        sender: Sender<anyhow::Result<()>>,
     },
     LPush {
         k: String,
         v: Vec<String>,
-        sender: Sender<anyhow::Result<usize>>,
     },
     RPush {
         k: String,
         v: Vec<String>,
-        sender: Sender<anyhow::Result<usize>>,
     },
     LRange {
         k: String,
         start: isize,
         end: isize,
-        sender: Sender<anyhow::Result<Vec<String>>>,
     },
     LPop {
         k: String,
-        sender: Sender<anyhow::Result<String>>,
     },
     LPopMultiple {
         k: String,
         n: usize,
-        sender: Sender<anyhow::Result<Vec<String>>>,
     },
     LLen {
         k: String,
-        sender: Sender<anyhow::Result<usize>>,
     },
     Blpop {
         k: String,
-        sender: Sender<anyhow::Result<Vec<String>>>,
     },
     Type {
         k: String,
-        sender: Sender<&'static str>,
     },
     Xadd {
         k: String,
         ms: usize,
         seq: Option<usize>,
         fields: Vec<(String, String)>,
-        sender: Sender<Result<String, &'static str>>,
     },
     Xrange {
         k: String,
@@ -93,18 +82,26 @@ pub enum Command {
         start_seq: usize,
         end_ms: usize,
         end_seq: usize,
-        sender: Sender<Result<Vec<(String, Vec<String>)>, &'static str>>,
     },
     Xread {
         block: bool,
         k: Vec<String>,
         ids: Vec<Option<(usize, usize)>>,
-        sender: Sender<Vec<(String, Vec<(String, Vec<String>)>)>>,
     },
     Incr {
         k: String,
-        sender: Sender<Result<usize, ()>>,
     },
+}
+
+pub struct Command {
+    pub inner: ParseCommand,
+    pub sender: Sender<Cow<'static, str>>,
+}
+
+impl Command {
+    pub fn new(inner: ParseCommand, sender: Sender<Cow<'static, str>>) -> Self {
+        Self { inner, sender }
+    }
 }
 
 pub enum SetField {

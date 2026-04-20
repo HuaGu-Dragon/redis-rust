@@ -1,10 +1,11 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -12,24 +13,25 @@ use tokio::{
 };
 
 use crate::{
-    command::{Command, SetField, Ty},
+    command::{Command, ParseCommand, SetField, Ty},
     db::{DataType, DbValue, Stream},
     resp::ser::to_string,
 };
 
 mod command;
+mod common;
 mod db;
+mod list;
 mod resp;
 mod stream;
 mod transactions;
 
-type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<anyhow::Result<Vec<String>>>>;
+type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<Cow<'static, str>>>;
 
 #[derive(Default)]
 struct StreamWaiter {
     id: (usize, usize),
-    sender:
-        Arc<Mutex<Option<tokio::sync::oneshot::Sender<Vec<(String, Vec<(String, Vec<String>)>)>>>>>,
+    sender: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Cow<'static, str>>>>>,
 }
 
 #[tokio::main]
@@ -48,8 +50,9 @@ async fn main() -> anyhow::Result<()> {
         let mut blocked_stream_client: HashMap<String, Vec<StreamWaiter>> = HashMap::new();
 
         while let Some(ty) = rx.recv().await {
+            let Command { inner: ty, sender } = ty;
             match ty {
-                Command::Incr { k, sender } => match cache.entry(k) {
+                ParseCommand::Incr { k } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         // TODO: codecrafter recently only support rust 1.94.1
                         // DataType::String(ref mut s) if let Ok(i) = s.parse::<usize>() => {
@@ -61,55 +64,51 @@ async fn main() -> anyhow::Result<()> {
                             if let Ok(i) = s.parse::<usize>() {
                                 let i = i + 1;
                                 *s = format!("{i}");
-                                sender.send(Ok(i))
+                                sender.send(to_string(&i).expect("Serialize INCR result").into())
                             } else {
-                                sender.send(Err(()))
+                                sender
+                                    .send("-ERR value is not an integer or out of range\r\n".into())
                             }
                         }
-                        _ => sender.send(Err(())),
+                        _ => sender.send("-ERR value is not an integer or out of range\r\n".into()),
                     },
                     Entry::Vacant(vacant_entry) => {
                         vacant_entry.insert(DbValue {
                             data: DataType::String("1".to_string()),
                             expiry: None,
                         });
-                        sender.send(Ok(1))
+                        sender.send(":1\r\n".into())
                     }
                 }
                 .expect("the receiver drop"),
-                Command::Type { k, sender } => match cache.get(&k) {
+                ParseCommand::Type { k } => match cache.get(&k) {
                     Some(t) => match t.data {
-                        DataType::String(_) => sender.send("string"),
-                        DataType::List(_) => sender.send("list"),
-                        DataType::Stream(_) => sender.send("stream"),
+                        DataType::String(_) => sender.send("+string\r\n".into()),
+                        DataType::List(_) => sender.send("+list\r\n".into()),
+                        DataType::Stream(_) => sender.send("+stream\r\n".into()),
                     },
-                    None => sender.send("none"),
+                    None => sender.send("+none\r\n".into()),
                 }
                 .expect(""),
-                Command::Get { arg, sender } => match cache.get(&arg) {
+                ParseCommand::Get { k } => match cache.get(&k) {
                     Some(s) => {
                         if let Some(expiry) = &s.expiry
                             && expiry <= &Instant::now()
                         {
-                            cache.remove(&arg);
-                            sender.send(Err(anyhow!(""))).expect("the receiver drop");
+                            cache.remove(&k);
+                            sender.send("$-1\r\n".into()).expect("the receiver drop");
                         } else {
                             match s.data {
-                                db::DataType::String(ref s) => {
-                                    sender.send(Ok(s.clone())).expect("the receiver drop")
-                                }
+                                db::DataType::String(ref s) => sender
+                                    .send(to_string(&s).expect("Serialize GET result").into())
+                                    .expect("the receiver drop"),
                                 _ => todo!(),
                             }
                         }
                     }
-                    None => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
+                    None => sender.send("$-1\r\n".into()).expect("the receiver drop"),
                 },
-                Command::Set {
-                    k,
-                    v,
-                    field,
-                    sender,
-                } => {
+                ParseCommand::Set { k, v, field } => {
                     let expiry = match field {
                         Some(SetField::EX(sec)) => {
                             Some(Instant::now() + Duration::from_secs(sec as u64))
@@ -127,9 +126,11 @@ async fn main() -> anyhow::Result<()> {
                             expiry,
                         },
                     );
-                    sender.send(Ok(())).expect("the receiver drop");
+
+                    // NOTE: if err return $-1\r\n, recently not needed
+                    sender.send("+OK\r\n".into()).expect("the receiver drop");
                 }
-                Command::LPush { k, v, sender } => {
+                ParseCommand::LPush { k, v } => {
                     // TODO: avoid cloning
                     match cache.entry(k.clone()) {
                         Entry::Occupied(mut occupied_entry) => {
@@ -141,7 +142,13 @@ async fn main() -> anyhow::Result<()> {
                                         array.push_front(item);
                                     }
 
-                                    sender.send(Ok(array.len())).expect("the receiver drop");
+                                    sender
+                                        .send(
+                                            to_string(&array.len())
+                                                .expect("Serialize LPUSH result")
+                                                .into(),
+                                        )
+                                        .expect("the receiver drop");
                                 }
                                 _ => todo!(),
                             }
@@ -153,7 +160,13 @@ async fn main() -> anyhow::Result<()> {
                                 array.push_front(item);
                             }
 
-                            sender.send(Ok(array.len())).expect("the receiver drop");
+                            sender
+                                .send(
+                                    to_string(&array.len())
+                                        .expect("Serialize LPUSH result")
+                                        .into(),
+                                )
+                                .expect("the receiver drop");
 
                             vacant_entry.insert(DbValue {
                                 data: DataType::List(array),
@@ -171,14 +184,21 @@ async fn main() -> anyhow::Result<()> {
                         &k,
                     );
                 }
-                Command::RPush { k, v, sender } => {
+                ParseCommand::RPush { k, v } => {
                     // TODO: avoid cloning
                     match cache.entry(k.clone()) {
                         Entry::Occupied(mut occupied_entry) => {
                             match occupied_entry.get_mut().data {
                                 DataType::List(ref mut array) => {
                                     array.extend(v);
-                                    sender.send(Ok(array.len())).expect("the receiver drop");
+
+                                    sender
+                                        .send(
+                                            to_string(&array.len())
+                                                .expect("Serialize RPUSH result")
+                                                .into(),
+                                        )
+                                        .expect("the receiver drop");
                                 }
                                 _ => todo!(),
                             }
@@ -186,7 +206,13 @@ async fn main() -> anyhow::Result<()> {
                         Entry::Vacant(vacant_entry) => {
                             let array = VecDeque::from(v);
 
-                            sender.send(Ok(array.len())).expect("the receiver drop");
+                            sender
+                                .send(
+                                    to_string(&array.len())
+                                        .expect("Serialize RPUSH result")
+                                        .into(),
+                                )
+                                .expect("the receiver drop");
 
                             vacant_entry.insert(DbValue {
                                 data: DataType::List(array),
@@ -204,12 +230,7 @@ async fn main() -> anyhow::Result<()> {
                         &k,
                     );
                 }
-                Command::LRange {
-                    k,
-                    start,
-                    end,
-                    sender,
-                } => match cache.get(&k) {
+                ParseCommand::LRange { k, start, end } => match cache.get(&k) {
                     Some(v) => match v.data {
                         DataType::List(ref items) => {
                             let len = items.len() as isize;
@@ -241,45 +262,53 @@ async fn main() -> anyhow::Result<()> {
 
                                 range.cloned().collect()
                             };
-                            sender.send(Ok(result)).expect("the receiver drop");
+                            sender
+                                .send(to_string(&result).expect("Serialize LRANGE result").into())
+                                .expect("the receiver drop");
                         }
                         _ => todo!(),
                     },
-                    None => sender.send(Ok(vec![])).expect("the receiver drop"),
+                    None => sender.send("*0\r\n".into()).expect("the receiver drop"),
                 },
-                Command::LPop { k, sender } => match cache.entry(k) {
+                ParseCommand::LPop { k } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::List(ref mut items) => {
                             let item = items.pop_front();
                             if let Some(s) = item {
-                                sender.send(Ok(s))
+                                sender.send(to_string(&s).expect("Serialize LPOP result").into())
                             } else {
-                                sender.send(Err(anyhow!("")))
+                                sender.send("$-1\r\n".into())
                             }
                             .expect("the receiver drop")
                         }
                         _ => todo!(),
                     },
-                    Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
+                    Entry::Vacant(_) => sender.send("$-1\r\n".into()).expect("the receiver drop"),
                 },
-                Command::LPopMultiple { k, n, sender } => match cache.entry(k) {
+                ParseCommand::LPopMultiple { k, n } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::List(ref mut items) => {
-                            let poped = n.min(items.len()).max(0);
+                            let poped = n.min(items.len());
 
-                            let items = items.drain(..poped).collect();
-                            sender.send(Ok(items)).expect("the receiver drop");
+                            let items = items.drain(..poped).collect::<Vec<_>>();
+                            sender
+                                .send(to_string(&items).expect("Serialize LPOP result").into())
+                                .expect("the receiver drop");
                         }
                         _ => todo!(),
                     },
-                    Entry::Vacant(_) => sender.send(Err(anyhow!(""))).expect("the receiver drop"),
+                    Entry::Vacant(_) => sender.send("*-1\r\n".into()).expect("the receiver drop"),
                 },
-                Command::Blpop { k, sender } => match cache.entry(k.clone()) {
+                ParseCommand::Blpop { k } => match cache.entry(k.clone()) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::List(ref mut items) => {
                             let item = items.pop_front();
                             if let Some(s) = item {
-                                sender.send(Ok(vec![k, s])).expect("the receiver drop")
+                                sender
+                                    .send(
+                                        to_string(&[k, s]).expect("Serialize BLPOP result").into(),
+                                    )
+                                    .expect("the receiver drop")
                             } else {
                                 blocked_list_client.entry(k).or_default().push_back(sender);
                             }
@@ -288,52 +317,60 @@ async fn main() -> anyhow::Result<()> {
                     },
                     Entry::Vacant(_) => blocked_list_client.entry(k).or_default().push_back(sender),
                 },
-                Command::LLen { k, sender } => match cache.get(&k) {
+                ParseCommand::LLen { k } => match cache.get(&k) {
                     Some(v) => match v.data {
                         DataType::List(ref items) => {
-                            sender.send(Ok(items.len())).expect("the receiver drop");
+                            sender
+                                .send(
+                                    to_string(&items.len())
+                                        .expect("Serialize LLEN result")
+                                        .into(),
+                                )
+                                .expect("the receiver drop");
                         }
                         _ => todo!(),
                     },
-                    None => sender.send(Ok(0)).expect("the receiver drop"),
+                    None => sender.send(":0\r\n".into()).expect("the receiver drop"),
                 },
-                Command::Xadd {
-                    k,
-                    ms,
-                    seq,
-                    fields,
-                    sender,
-                } =>
+                ParseCommand::Xadd { k, ms, seq, fields } =>
                 // TODO: avoid cloning
                 {
                     match cache.entry(k.clone()) {
                         Entry::Occupied(mut occupied_entry) => {
                             match occupied_entry.get_mut().data {
-                                DataType::Stream(ref mut stream) => {
-                                    match stream.insert(ms, seq, fields) {
-                                        Ok(id) => {
-                                            handle_stream_waiters(
-                                                stream,
-                                                &mut blocked_stream_client,
-                                                &k[..],
-                                            );
+                                DataType::Stream(ref mut stream) => match stream
+                                    .insert(ms, seq, fields)
+                                {
+                                    Ok(id) => {
+                                        handle_stream_waiters(
+                                            stream,
+                                            &mut blocked_stream_client,
+                                            &k[..],
+                                        );
 
-                                            sender.send(Ok(format!("{}-{}", id.ms(), id.seq())))
-                                        }
-                                        Err(e) => sender.send(Err(e)),
+                                        sender.send(
+                                            to_string(&format_args!("{}-{}", id.ms(), id.seq()))
+                                                .expect("Serialize XADD result")
+                                                .into(),
+                                        )
                                     }
-                                    .expect("the receiver drop")
+                                    Err(e) => sender.send(format!("-{e}\r\n").into()),
                                 }
+                                .expect("the receiver drop"),
                                 _ => todo!(),
                             }
                         }
                         Entry::Vacant(vacant_entry) => match Stream::first(ms, seq, fields) {
                             Ok(data) => {
-                                let msg = sender.send(Ok(format!(
-                                    "{}-{}",
-                                    data.last_id().ms(),
-                                    data.last_id().seq()
-                                )));
+                                let msg = sender.send(
+                                    to_string(&format_args!(
+                                        "{}-{}",
+                                        data.last_id().ms(),
+                                        data.last_id().seq()
+                                    ))
+                                    .expect("Serialize XADD result")
+                                    .into(),
+                                );
 
                                 handle_stream_waiters(&data, &mut blocked_stream_client, &k[..]);
 
@@ -344,34 +381,30 @@ async fn main() -> anyhow::Result<()> {
 
                                 msg
                             }
-                            Err(s) => sender.send(Err(s)),
+                            Err(s) => sender.send(format!("-{s}\r\n").into()),
                         }
                         .expect("the receiver drop"),
                     }
                 }
-                Command::Xrange {
+                ParseCommand::Xrange {
                     k,
                     start_ms,
                     start_seq,
                     end_ms,
                     end_seq,
-                    sender,
                 } => match cache.get_mut(&k) {
                     Some(DbValue {
                         data: DataType::Stream(stream),
                         ..
                     }) => {
                         let res = stream.query(start_ms, start_seq, end_ms, end_seq);
-                        sender.send(Ok(res)).expect("the receiver drop");
+                        sender
+                            .send(to_string(&res).expect("Serialize XRANGE result").into())
+                            .expect("the receiver drop");
                     }
                     _ => todo!(),
                 },
-                Command::Xread {
-                    block,
-                    k,
-                    ids,
-                    sender,
-                } => {
+                ParseCommand::Xread { block, k, ids } => {
                     let results = k
                         .iter()
                         .zip(ids.iter())
@@ -396,7 +429,8 @@ async fn main() -> anyhow::Result<()> {
                         .collect::<Vec<_>>();
 
                     if !block || !results.is_empty() {
-                        let _ = sender.send(results);
+                        let _ = sender
+                            .send(to_string(&results).expect("Serialize XREAD result").into());
                     } else {
                         let sender = Arc::new(Mutex::new(Some(sender)));
 
@@ -449,7 +483,11 @@ fn handle_list_waiters(
                     let Some(item) = items.pop_front() else { break };
 
                     if waiter_tx
-                        .send(Ok(vec![k.to_string(), item.clone()]))
+                        .send(
+                            to_string(&[k, &item])
+                                .expect("Serialize BLPOP result")
+                                .into(),
+                        )
                         .is_err()
                     {
                         items.push_front(item);
@@ -487,7 +525,11 @@ fn handle_stream_waiters(
 
             if !entries.is_empty() {
                 if let Some(sender) = sender_guard.take() {
-                    let _ = sender.send(vec![(k.to_string(), entries)]);
+                    let _ = sender.send(
+                        to_string(&[(k, entries)])
+                            .expect("Serialize XREAD result")
+                            .into(),
+                    );
                 }
                 false
             } else {
@@ -538,92 +580,22 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
                         .await
                         .context("Send echo")?,
                     get if get.eq_ignore_ascii_case("GET") => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        sender
-                            .send(Command::Get {
-                                arg: arg1.to_string(),
-                                sender: tx,
-                            })
-                            .await
-                            .context("Send GET request")?;
-
-                        let result = rx.await.context("Receive GET result")?;
-
-                        if let Ok(s) = result {
-                            stream
-                                .write_all(
-                                    to_string(&s).context("Serialize GET result")?.as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send Get result")?;
+                        common::handler::handle_get(arg1, &mut sender, &mut stream).await?;
                     }
                     lpop if lpop.eq_ignore_ascii_case("LPOP") => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::LPop {
-                                k: arg1.to_string(),
-                                sender: tx,
-                            })
+                        crate::list::handler::handle_lpop(arg1, &mut sender, &mut stream)
                             .await
-                            .context("Send LPOP request")?;
-
-                        let result = rx.await.context("Receive LPOP result")?;
-
-                        if let Ok(s) = result {
-                            stream
-                                .write_all(
-                                    to_string(&s).context("Serialize LPOP result")?.as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send LPOP result")?;
+                            .context("handle LPOP")?
                     }
-
                     llen if llen.eq_ignore_ascii_case("LLEN") => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::LLen {
-                                k: arg1.to_string(),
-                                sender: tx,
-                            })
+                        crate::list::handler::handle_len(arg1, &mut sender, &mut stream)
                             .await
-                            .context("Send LLEN request")?;
-
-                        let result = rx.await.context("Receive LLEN result")??;
-
-                        stream
-                            .write_all(
-                                to_string(&result)
-                                    .context("Serialize LLEN result")?
-                                    .as_bytes(),
-                            )
-                            .await
-                            .context("Send LLEN result")?;
+                            .context("handle LLEN")?
                     }
                     ty if ty.eq_ignore_ascii_case("TYPE") => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::Type {
-                                k: arg1.to_string(),
-                                sender: tx,
-                            })
+                        crate::common::handler::handle_ty(arg1, &mut sender, &mut stream)
                             .await
-                            .context("Send TYPE request")?;
-
-                        let result = rx.await.context("Receive TYPE result")?;
-
-                        stream
-                            .write_all(format!("+{result}\r\n").as_bytes())
-                            .await
-                            .context("Send TYPE result")?;
+                            .context("handle TYPE")?;
                     }
                     incr if incr.eq_ignore_ascii_case("INCR") => {
                         crate::transactions::handler::handle_incr(arg1, &mut sender, &mut stream)
@@ -634,200 +606,34 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
                 },
                 [com, args @ ..] => match com {
                     set if set.eq_ignore_ascii_case("SET") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-                        let v = args.next().context("Parse value")?.to_string();
-
-                        let field = match args.next() {
-                            Some(s) => {
-                                let time = args.next().context("Parse time")?;
-
-                                match s {
-                                    ex if ex.eq_ignore_ascii_case("EX") => {
-                                        Some(SetField::EX(time.parse().context("parse EX time")?))
-                                    }
-                                    px if px.eq_ignore_ascii_case("PX") => {
-                                        Some(SetField::PX(time.parse().context("parse PX time")?))
-                                    }
-                                    _ => todo!(),
-                                }
-                            }
-                            None => None,
-                        };
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        sender
-                            .send(Command::Set {
-                                k,
-                                v,
-                                field,
-                                sender: tx,
-                            })
+                        crate::common::handler::handle_set(args, &mut sender, &mut stream)
                             .await
-                            .context("Send SET request")?;
-
-                        let result = rx.await.context("Receive SET result")?;
-
-                        if result.is_ok() {
-                            stream.write_all("+OK\r\n".as_bytes()).await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send SET result")?;
+                            .context("handle SET")?;
                     }
                     lpush if lpush.eq_ignore_ascii_case("LPUSH") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-
-                        // TODO: Ty should require be a string, not check here
-                        let v = args.map(|s| s.to_string()).collect();
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        sender
-                            .send(Command::LPush { k, v, sender: tx })
+                        crate::list::handler::handle_lpush(args, &mut sender, &mut stream)
                             .await
-                            .context("Send LPUSH request")?;
-
-                        let result = rx.await.context("Receive LPUSH result")?;
-
-                        if let Ok(result) = result {
-                            stream
-                                .write_all(
-                                    to_string(&result)
-                                        .context("Serialize LPUSH result")?
-                                        .as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send LPUSH result")?;
+                            .context("handle LPUSH")?;
                     }
                     rpush if rpush.eq_ignore_ascii_case("RPUSH") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-
-                        // TODO: Ty should require be a string, not check here
-                        let v = args.map(|s| s.to_string()).collect();
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        sender
-                            .send(Command::RPush { k, v, sender: tx })
+                        crate::list::handler::handle_rpush(args, &mut sender, &mut stream)
                             .await
-                            .context("Send RPUSH request")?;
-
-                        let result = rx.await.context("Receive RPUSH result")?;
-
-                        if let Ok(result) = result {
-                            stream
-                                .write_all(
-                                    to_string(&result)
-                                        .context("Serialize RPUSH result")?
-                                        .as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send RPUSH result")?;
+                            .context("handle RPUSH")?;
                     }
                     lrange if lrange.eq_ignore_ascii_case("LRANGE") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-                        let start = args.next().context("Parse value")?.to_string();
-                        let start = start.parse::<isize>().context("Parse start")?;
-
-                        let end = args.next().context("Parse value")?.to_string();
-                        let end = end.parse::<isize>().context("Parse start")?;
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::LRange {
-                                k,
-                                start,
-                                end,
-                                sender: tx,
-                            })
+                        crate::list::handler::handle_lrange(args, &mut sender, &mut stream)
                             .await
-                            .context("Send LRANGE request")?;
-
-                        let result = rx.await.context("Receive LRANGE result")??;
-
-                        stream
-                            .write_all(
-                                to_string(&result)
-                                    .context("Serialize LRANGE result")?
-                                    .as_bytes(),
-                            )
-                            .await
-                            .context("Send LRANGE result")?;
+                            .context("handle LRANGE")?;
                     }
                     lpop if lpop.eq_ignore_ascii_case("LPOP") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-                        let n = args.next().context("Parse value")?.to_string();
-                        let n = n.parse::<usize>().context("Parse n")?;
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::LPopMultiple { k, n, sender: tx })
+                        crate::list::handler::handle_lpop_multi(args, &mut sender, &mut stream)
                             .await
-                            .context("Send LPOP request")?;
-
-                        let result = rx.await.context("Receive LPOP result")?;
-
-                        if let Ok(s) = result {
-                            stream
-                                .write_all(
-                                    to_string(&s).context("Serialize LPOP result")?.as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("$-1\r\n".as_bytes()).await
-                        }
-                        .context("Send LPOP result")?;
+                            .context("handle LPOP")?;
                     }
                     blpop if blpop.eq_ignore_ascii_case("BLPOP") => {
-                        let mut args = args.iter();
-
-                        let k = args.next().context("Parse key")?.to_string();
-                        let n = args.next().context("Parse value")?.to_string();
-                        let n = n.parse::<f64>().context("Parse n")?;
-
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-
-                        sender
-                            .send(Command::Blpop { k, sender: tx })
+                        crate::list::handler::handle_blpop(args, &mut sender, &mut stream)
                             .await
-                            .context("Send BLPOP request")?;
-
-                        let result = if n == 0.0 {
-                            rx.await.context("Receive BLPOP result")?
-                        } else {
-                            let duration = std::time::Duration::from_secs_f64(n);
-                            match tokio::time::timeout(duration, rx).await {
-                                Ok(v) => v.context("Receive BLPOP result")?,
-                                Err(_) => Err(anyhow!("did not receive value in time")),
-                            }
-                        };
-
-                        if let Ok(s) = result {
-                            stream
-                                .write_all(
-                                    to_string(&s).context("Serialize BLPOP result")?.as_bytes(),
-                                )
-                                .await
-                        } else {
-                            stream.write_all("*-1\r\n".as_bytes()).await
-                        }
-                        .context("Send BLPOP result")?;
+                            .context("handle LPOP")?;
                     }
                     xadd if xadd.eq_ignore_ascii_case("XADD") => {
                         crate::stream::handler::handle_xadd(args, &mut sender, &mut stream)
