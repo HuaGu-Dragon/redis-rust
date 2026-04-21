@@ -563,6 +563,27 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
             continue;
         }
 
+        if matches!(com, ParseCommand::Exec) {
+            if transaction {
+                transaction = false;
+                writer
+                    .write_all(format!("*{}\r\n", commands.len()).as_bytes())
+                    .await
+                    .context("Send EXEC array header")?;
+
+                for cmd in commands.drain(..) {
+                    crate::command::handler::handle_request(cmd, &mut sender, &mut writer).await?;
+                }
+            } else {
+                writer
+                    .write_all("-ERR EXEC without MULTI\r\n".as_bytes())
+                    .await
+                    .context("Send OK response")?;
+            }
+
+            continue;
+        }
+
         if transaction {
             commands.push(com);
             writer
