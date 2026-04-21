@@ -13,6 +13,7 @@ pub async fn handle_request(
     match command {
         ParseCommand::Ping => stream.write_all(b"+PONG\r\n").await.context("Send PONG"),
         ParseCommand::Echo { k } => stream.write_all(k.as_bytes()).await.context("Send ECHO"),
+        ParseCommand::Info { k } => handle_info(k, stream).await,
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender, stream).await,
         ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender, stream).await,
         _ => {
@@ -29,6 +30,17 @@ pub async fn handle_request(
                 .context("Send result")
         }
     }
+}
+
+async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()> {
+    if k.eq_ignore_ascii_case("replication") {
+        stream
+            .write_all(b"$11\r\nrole:master\r\n")
+            .await
+            .context("Send replication info")?;
+    }
+
+    Ok(())
 }
 
 async fn handle_blpop(

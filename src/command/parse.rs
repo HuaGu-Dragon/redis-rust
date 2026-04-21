@@ -18,6 +18,10 @@ pub fn parse_incr(k: &str) -> anyhow::Result<ParseCommand> {
     Ok(ParseCommand::Incr { k: k.to_string() })
 }
 
+pub fn parse_info(k: &str) -> anyhow::Result<ParseCommand> {
+    Ok(ParseCommand::Info { k: k.to_string() })
+}
+
 pub fn parse_echo(k: &str) -> anyhow::Result<ParseCommand> {
     Ok(ParseCommand::Echo {
         k: to_string(&k).context("Serialize ECHO result")?,
