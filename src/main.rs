@@ -584,6 +584,23 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
             continue;
         }
 
+        if matches!(com, ParseCommand::Discard) {
+            if transaction {
+                transaction = false;
+                writer
+                    .write_all("+OK\r\n".as_bytes())
+                    .await
+                    .context("Send OK response")?;
+            } else {
+                writer
+                    .write_all("-ERR DISCARD without MULTI\r\n".as_bytes())
+                    .await
+                    .context("Send OK response")?;
+            }
+
+            continue;
+        }
+
         if transaction {
             commands.push(com);
             writer
