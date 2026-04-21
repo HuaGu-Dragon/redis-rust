@@ -1,0 +1,102 @@
+use anyhow::Context;
+use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
+
+use crate::command::{Command, ParseCommand};
+
+pub async fn handle_request(
+    command: ParseCommand,
+    sender: &mut Sender<Command>,
+    stream: &mut WriteHalf<'_>,
+) -> anyhow::Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    match command {
+        ParseCommand::Ping => stream.write_all(b"+PONG\r\n").await.context("Send PONG"),
+        ParseCommand::Echo { k } => stream.write_all(k.as_bytes()).await.context("Send ECHO"),
+        ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender, stream).await,
+        ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender, stream).await,
+        _ => {
+            sender
+                .send(Command::new(command, tx))
+                .await
+                .context("Send request")?;
+
+            let result = rx.await.context("Receive INCR result")?;
+
+            stream
+                .write_all(result.as_bytes())
+                .await
+                .context("Send result")
+        }
+    }
+}
+
+async fn handle_blpop(
+    command: ParseCommand,
+    timeout: f64,
+    sender: &mut Sender<Command>,
+    stream: &mut WriteHalf<'_>,
+) -> anyhow::Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    sender
+        .send(Command::new(command, tx))
+        .await
+        .context("Send BLPOP request")?;
+
+    let result = if timeout == 0.0 {
+        Some(rx.await.context("Receive BLPOP result")?)
+    } else {
+        let duration = std::time::Duration::from_secs_f64(timeout);
+        match tokio::time::timeout(duration, rx).await {
+            Ok(v) => Some(v.context("Receive BLPOP result")?),
+            Err(_) => None,
+        }
+    };
+
+    let response = match result {
+        Some(res) => res,
+        None => "*-1\r\n".into(),
+    };
+
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .context("Send BLPOP result")
+}
+
+async fn handle_xread(
+    command: ParseCommand,
+    timeout: Option<u64>,
+    sender: &mut Sender<Command>,
+    stream: &mut WriteHalf<'_>,
+) -> anyhow::Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    sender
+        .send(Command::new(command, tx))
+        .await
+        .context("Send XREAD request")?;
+
+    let result = if let Some(n) = timeout
+        && n != 0
+    {
+        let duration = std::time::Duration::from_millis(n);
+        match tokio::time::timeout(duration, rx).await {
+            Ok(v) => Some(v.context("Receive XREAD result")?),
+            Err(_) => None,
+        }
+    } else {
+        Some(rx.await.context("Receive XREAD result")?)
+    };
+
+    let response = match result {
+        Some(res) => res,
+        None => "*-1\r\n".into(),
+    };
+
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .context("Send XREAD result")
+}

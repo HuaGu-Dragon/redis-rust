@@ -1,7 +1,5 @@
 use anyhow::Context;
 
-pub mod handler;
-
 pub fn parse_id(id: &str) -> anyhow::Result<(usize, Option<usize>)> {
     if id == "*" {
         Ok((

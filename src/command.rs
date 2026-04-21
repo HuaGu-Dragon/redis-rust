@@ -3,6 +3,9 @@ use std::{borrow::Cow, fmt::Display};
 use serde::Deserialize;
 use tokio::sync::oneshot::Sender;
 
+pub mod handler;
+mod parse;
+
 #[derive(Deserialize, PartialEq, Debug)]
 #[serde(untagged)]
 pub enum Ty<'a> {
@@ -33,6 +36,10 @@ impl Display for Ty<'_> {
 }
 
 pub enum ParseCommand {
+    Ping,
+    Echo {
+        k: String,
+    },
     Get {
         k: String,
     },
@@ -66,6 +73,7 @@ pub enum ParseCommand {
     },
     Blpop {
         k: String,
+        timeout: f64,
     },
     Type {
         k: String,
@@ -84,7 +92,7 @@ pub enum ParseCommand {
         end_seq: usize,
     },
     Xread {
-        block: bool,
+        timeout: Option<u64>,
         k: Vec<String>,
         ids: Vec<Option<(usize, usize)>>,
     },
@@ -101,6 +109,48 @@ pub struct Command {
 impl Command {
     pub fn new(inner: ParseCommand, sender: Sender<Cow<'static, str>>) -> Self {
         Self { inner, sender }
+    }
+}
+
+impl TryFrom<Ty<'_>> for ParseCommand {
+    type Error = anyhow::Error;
+
+    fn try_from(value: Ty<'_>) -> Result<Self, Self::Error> {
+        match value {
+            Ty::String(s) => match s {
+                "PING" => Ok(ParseCommand::Ping),
+                _ => anyhow::bail!("Unexpected command: {s}"),
+            },
+            Ty::Array(items) => match items.as_slice() {
+                [com] => match com {
+                    ping if ping.eq_ignore_ascii_case("PING") => Ok(ParseCommand::Ping),
+                    _ => anyhow::bail!("Unexpected command: {com}"),
+                },
+                [com, k] => match com {
+                    echo if echo.eq_ignore_ascii_case("ECHO") => parse::parse_echo(k),
+                    get if get.eq_ignore_ascii_case("GET") => parse::parse_get(k),
+                    lpop if lpop.eq_ignore_ascii_case("LPOP") => parse::parse_lpop(k),
+                    llen if llen.eq_ignore_ascii_case("LLEN") => parse::parse_llen(k),
+                    ty if ty.eq_ignore_ascii_case("TYPE") => parse::parse_ty(k),
+                    incr if incr.eq_ignore_ascii_case("INCR") => parse::parse_incr(k),
+                    _ => anyhow::bail!("Unexpected command: {com} with {k}"),
+                },
+                [com, args @ ..] => match com {
+                    set if set.eq_ignore_ascii_case("SET") => parse::parse_set(args),
+                    lpush if lpush.eq_ignore_ascii_case("LPUSH") => parse::parse_lpush(args),
+                    rpush if rpush.eq_ignore_ascii_case("RPUSH") => parse::parse_rpush(args),
+                    lrange if lrange.eq_ignore_ascii_case("LRANGE") => parse::parse_lrange(args),
+                    lpop if lpop.eq_ignore_ascii_case("LPOP") => parse::parse_lpush_muti(args),
+                    blpop if blpop.eq_ignore_ascii_case("BLPOP") => parse::parse_blpop(args),
+                    xadd if xadd.eq_ignore_ascii_case("XADD") => parse::parse_xadd(args),
+                    xrange if xrange.eq_ignore_ascii_case("XRANGE") => parse::parse_xrange(args),
+                    xread if xread.eq_ignore_ascii_case("XREAD") => parse::parse_xread(args),
+                    _ => anyhow::bail!("Unexpected command: {com} with {args:?}"),
+                },
+
+                err => anyhow::bail!("Unexpected input array: {err:?}"),
+            },
+        }
     }
 }
 

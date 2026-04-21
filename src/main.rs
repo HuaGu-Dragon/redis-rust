@@ -6,25 +6,25 @@ use std::{
 };
 
 use anyhow::Context;
+use futures_util::StreamExt;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc::Sender,
 };
+use tokio_util::codec::FramedRead;
 
 use crate::{
-    command::{Command, ParseCommand, SetField, Ty},
+    command::{Command, ParseCommand, SetField},
     db::{DataType, DbValue, Stream},
+    decoder::CommandDecoder,
     resp::ser::to_string,
 };
 
 mod command;
-mod common;
 mod db;
-mod list;
+mod decoder;
 mod resp;
 mod stream;
-mod transactions;
 
 type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<Cow<'static, str>>>;
 
@@ -299,7 +299,7 @@ async fn main() -> anyhow::Result<()> {
                     },
                     Entry::Vacant(_) => sender.send("*-1\r\n".into()).expect("the receiver drop"),
                 },
-                ParseCommand::Blpop { k } => match cache.entry(k.clone()) {
+                ParseCommand::Blpop { k, .. } => match cache.entry(k.clone()) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
                         DataType::List(ref mut items) => {
                             let item = items.pop_front();
@@ -404,7 +404,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     _ => todo!(),
                 },
-                ParseCommand::Xread { block, k, ids } => {
+                ParseCommand::Xread { timeout, k, ids } => {
                     let results = k
                         .iter()
                         .zip(ids.iter())
@@ -428,7 +428,7 @@ async fn main() -> anyhow::Result<()> {
                         })
                         .collect::<Vec<_>>();
 
-                    if !block || !results.is_empty() {
+                    if timeout.is_none() || !results.is_empty() {
                         let _ = sender
                             .send(to_string(&results).expect("Serialize XREAD result").into());
                     } else {
@@ -460,6 +460,7 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
+                _ => unreachable!(),
             };
         }
     });
@@ -544,116 +545,13 @@ fn handle_stream_waiters(
 }
 
 async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
-    let mut buf = [0; 1024];
-    loop {
-        let n = stream
-            .read(&mut buf[..])
-            .await
-            .context("Read content to buffer")?;
+    let (reader, mut writer) = stream.split();
+    let mut framed = FramedRead::new(reader, CommandDecoder);
 
-        if n == 0 {
-            break Ok(());
-        }
+    while let Some(com) = framed.next().await {
+        let com = com?;
 
-        let ty = resp::de::from_str(
-            std::str::from_utf8(&buf[..n]).context("Parse raw u8 array into utf8")?,
-        )
-        .context("Parse resp")?;
-
-        match ty {
-            Ty::String(s) => match s {
-                ping if ping.eq_ignore_ascii_case("PING") => {
-                    stream.write_all(b"+PONG\r\n").await.context("Send PONG")?
-                }
-                _ => todo!(),
-            },
-            Ty::Array(items) => match items.as_slice() {
-                [com] => match com {
-                    ping if ping.eq_ignore_ascii_case("PING") => {
-                        stream.write_all(b"+PONG\r\n").await.context("Send PONG")?
-                    }
-                    _ => todo!(),
-                },
-                [com, arg1] => match com {
-                    echo if echo.eq_ignore_ascii_case("ECHO") => stream
-                        .write_all(to_string(arg1).context("Serialize ECHO result")?.as_bytes())
-                        .await
-                        .context("Send echo")?,
-                    get if get.eq_ignore_ascii_case("GET") => {
-                        common::handler::handle_get(arg1, &mut sender, &mut stream).await?;
-                    }
-                    lpop if lpop.eq_ignore_ascii_case("LPOP") => {
-                        crate::list::handler::handle_lpop(arg1, &mut sender, &mut stream)
-                            .await
-                            .context("handle LPOP")?
-                    }
-                    llen if llen.eq_ignore_ascii_case("LLEN") => {
-                        crate::list::handler::handle_len(arg1, &mut sender, &mut stream)
-                            .await
-                            .context("handle LLEN")?
-                    }
-                    ty if ty.eq_ignore_ascii_case("TYPE") => {
-                        crate::common::handler::handle_ty(arg1, &mut sender, &mut stream)
-                            .await
-                            .context("handle TYPE")?;
-                    }
-                    incr if incr.eq_ignore_ascii_case("INCR") => {
-                        crate::transactions::handler::handle_incr(arg1, &mut sender, &mut stream)
-                            .await
-                            .context("handle INCR")?;
-                    }
-                    _ => todo!(),
-                },
-                [com, args @ ..] => match com {
-                    set if set.eq_ignore_ascii_case("SET") => {
-                        crate::common::handler::handle_set(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle SET")?;
-                    }
-                    lpush if lpush.eq_ignore_ascii_case("LPUSH") => {
-                        crate::list::handler::handle_lpush(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle LPUSH")?;
-                    }
-                    rpush if rpush.eq_ignore_ascii_case("RPUSH") => {
-                        crate::list::handler::handle_rpush(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle RPUSH")?;
-                    }
-                    lrange if lrange.eq_ignore_ascii_case("LRANGE") => {
-                        crate::list::handler::handle_lrange(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle LRANGE")?;
-                    }
-                    lpop if lpop.eq_ignore_ascii_case("LPOP") => {
-                        crate::list::handler::handle_lpop_multi(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle LPOP")?;
-                    }
-                    blpop if blpop.eq_ignore_ascii_case("BLPOP") => {
-                        crate::list::handler::handle_blpop(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle LPOP")?;
-                    }
-                    xadd if xadd.eq_ignore_ascii_case("XADD") => {
-                        crate::stream::handler::handle_xadd(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle XADD")?
-                    }
-                    xrange if xrange.eq_ignore_ascii_case("XRANGE") => {
-                        crate::stream::handler::handle_xrange(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle XRANGE")?
-                    }
-                    xread if xread.eq_ignore_ascii_case("XREAD") => {
-                        crate::stream::handler::handle_xread(args, &mut sender, &mut stream)
-                            .await
-                            .context("handle XREAD")?
-                    }
-                    _ => todo!(),
-                },
-                _ => todo!(),
-            },
-        }
+        crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
     }
+    Ok(())
 }

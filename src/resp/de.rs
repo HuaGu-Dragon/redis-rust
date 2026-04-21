@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use std::ops::{AddAssign, MulAssign};
 
 use serde::{

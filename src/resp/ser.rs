@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use serde::{Serialize, ser};
 
 use crate::resp::error::{Error, Result};
