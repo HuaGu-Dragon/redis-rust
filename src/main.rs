@@ -55,6 +55,21 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("Bind listener")?;
 
+    if let Some(replicaof) = cli.replicaof {
+        let (address, port) = replicaof
+            .split_once(' ')
+            .context("Unexpected replicaof format, expected `address port`")?;
+        let port = port
+            .parse()
+            .with_context(|| format!("Unvalid port: `{port}`"))?;
+
+        let mut master = TcpStream::connect((address, port)).await.context("")?;
+        master
+            .write_all(b"*1\r\n$4\r\nPING\r\n")
+            .await
+            .context("Send PING to master")?;
+    }
+
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
 
     tokio::spawn(async move {
