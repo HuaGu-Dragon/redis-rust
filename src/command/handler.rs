@@ -5,6 +5,7 @@ use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 use crate::{
     Cli,
     command::{Command, ParseCommand},
+    resp::ser::to_string,
 };
 
 pub async fn handle_request(
@@ -39,17 +40,19 @@ pub async fn handle_request(
 async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()> {
     if k.eq_ignore_ascii_case("replication") {
         let cli = Cli::parse();
-        if cli.replicaof.is_none() {
-            stream
-                .write_all(b"$11\r\nrole:master\r\n")
-                .await
-                .context("Send replication info")?;
+        let role = if cli.replicaof.is_none() {
+            "master"
         } else {
-            stream
-                .write_all(b"$10\r\nrole:slave\r\n")
-                .await
-                .context("Send replication info")?;
-        }
+            "slave"
+        };
+
+        let info = to_string(&format_args!("role:{role}\r\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\r\nmaster_repl_offset:0"))
+            .context("Serialize replication info")?;
+
+        stream
+            .write_all(info.as_bytes())
+            .await
+            .context("Send replication info")?;
     }
 
     Ok(())
