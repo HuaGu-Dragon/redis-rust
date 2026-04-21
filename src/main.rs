@@ -21,6 +21,8 @@ use crate::{
     resp::ser::to_string,
 };
 
+use clap::Parser;
+
 mod command;
 mod db;
 mod decoder;
@@ -35,11 +37,19 @@ struct StreamWaiter {
     sender: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Cow<'static, str>>>>>,
 }
 
+#[derive(Parser)]
+struct Cli {
+    #[arg(short, long, default_value = "6379")]
+    port: u16,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Logs from your program will appear here!");
 
-    let listener = TcpListener::bind("127.0.0.1:6379")
+    let cli = Cli::parse();
+
+    let listener = TcpListener::bind(("127.0.0.1", cli.port))
         .await
         .context("Bind listener")?;
 
