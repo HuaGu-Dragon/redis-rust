@@ -41,6 +41,8 @@ struct StreamWaiter {
 struct Cli {
     #[arg(short, long, default_value = "6379")]
     port: u16,
+    #[arg(short, long)]
+    replicaof: Option<String>,
 }
 
 #[tokio::main]

@@ -1,7 +1,11 @@
 use anyhow::Context;
+use clap::Parser;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 
-use crate::command::{Command, ParseCommand};
+use crate::{
+    Cli,
+    command::{Command, ParseCommand},
+};
 
 pub async fn handle_request(
     command: ParseCommand,
@@ -34,10 +38,18 @@ pub async fn handle_request(
 
 async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()> {
     if k.eq_ignore_ascii_case("replication") {
-        stream
-            .write_all(b"$11\r\nrole:master\r\n")
-            .await
-            .context("Send replication info")?;
+        let cli = Cli::parse();
+        if cli.replicaof.is_none() {
+            stream
+                .write_all(b"$11\r\nrole:master\r\n")
+                .await
+                .context("Send replication info")?;
+        } else {
+            stream
+                .write_all(b"$10\r\nrole:slave\r\n")
+                .await
+                .context("Send replication info")?;
+        }
     }
 
     Ok(())
