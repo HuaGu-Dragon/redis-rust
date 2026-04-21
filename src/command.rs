@@ -37,6 +37,7 @@ impl Display for Ty<'_> {
 
 pub enum ParseCommand {
     Ping,
+    Multi,
     Echo {
         k: String,
     },
@@ -124,6 +125,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
             Ty::Array(items) => match items.as_slice() {
                 [com] => match com {
                     ping if ping.eq_ignore_ascii_case("PING") => Ok(ParseCommand::Ping),
+                    multi if multi.eq_ignore_ascii_case("MULTI") => Ok(ParseCommand::Multi),
                     _ => anyhow::bail!("Unexpected command: {com}"),
                 },
                 [com, k] => match com {

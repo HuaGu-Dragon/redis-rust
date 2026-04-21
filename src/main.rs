@@ -8,6 +8,7 @@ use std::{
 use anyhow::Context;
 use futures_util::StreamExt;
 use tokio::{
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::mpsc::Sender,
 };
@@ -546,10 +547,31 @@ fn handle_stream_waiters(
 
 async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
     let (reader, mut writer) = stream.split();
+    let mut transaction = false;
+    let mut commands = Vec::new();
     let mut framed = FramedRead::new(reader, CommandDecoder);
 
     while let Some(com) = framed.next().await {
         let com = com?;
+        if matches!(com, ParseCommand::Multi) {
+            transaction = true;
+            writer
+                .write_all("+OK\r\n".as_bytes())
+                .await
+                .context("Send OK response")?;
+
+            continue;
+        }
+
+        if transaction {
+            commands.push(com);
+            writer
+                .write_all("+QUEUED\r\n".as_bytes())
+                .await
+                .context("Send response")?;
+
+            continue;
+        }
 
         crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
     }
