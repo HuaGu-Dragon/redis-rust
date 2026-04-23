@@ -44,6 +44,15 @@ pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     Ok(ParseCommand::ReplConf(conf))
 }
 
+pub fn parse_psync(args: &[&str]) -> anyhow::Result<ParseCommand> {
+    let mut args = args.iter();
+
+    let id = args.next().context("Parse id")?.to_string();
+    let offset = args.next().context("Parse offset")?.to_string();
+
+    Ok(ParseCommand::Psync { id, offset })
+}
+
 pub fn parse_set(args: &[&str]) -> anyhow::Result<ParseCommand> {
     let mut args = args.iter();
 

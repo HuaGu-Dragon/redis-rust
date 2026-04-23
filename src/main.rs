@@ -525,11 +525,22 @@ async fn handle_child(replicaof: Option<&str>) -> anyhow::Result<()> {
         master
             .write_all(
                 to_string(&["REPLCONF", "capa", "psync2"])
-                    .context("Serialize REPLCONF listening-port")?
+                    .context("Serialize REPLCONF capa")?
                     .as_bytes(),
             )
             .await
-            .context("Send REPLCONF listening-port to master")?;
+            .context("Send REPLCONF capa to master")?;
+
+        let _ok = master.read(&mut buf).await.context("Read OK from master")?;
+
+        master
+            .write_all(
+                to_string(&["PSYNC", "?", "-1"])
+                    .context("Serialize PSYNC")?
+                    .as_bytes(),
+            )
+            .await
+            .context("Send PSYNC to master")?;
     }
 
     Ok(())

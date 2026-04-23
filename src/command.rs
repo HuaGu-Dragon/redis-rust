@@ -46,6 +46,10 @@ pub enum ParseCommand {
     Exec,
     Discard,
     ReplConf(ReplConf),
+    Psync {
+        id: String,
+        offset: String,
+    },
     Echo {
         k: String,
     },
@@ -153,6 +157,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                 },
                 [com, args @ ..] => match com {
                     conf if conf.eq_ignore_ascii_case("REPLCONF") => parse::parse_conf(args),
+                    psync if psync.eq_ignore_ascii_case("PSYNC") => parse::parse_psync(args),
                     set if set.eq_ignore_ascii_case("SET") => parse::parse_set(args),
                     lpush if lpush.eq_ignore_ascii_case("LPUSH") => parse::parse_lpush(args),
                     rpush if rpush.eq_ignore_ascii_case("RPUSH") => parse::parse_rpush(args),

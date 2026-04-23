@@ -7,6 +7,8 @@ use crate::{
     resp::ser::to_string,
 };
 
+const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
+
 pub async fn handle_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
@@ -18,6 +20,7 @@ pub async fn handle_request(
         ParseCommand::Ping => stream.write_all(b"+PONG\r\n").await.context("Send PONG"),
         ParseCommand::ReplConf(_) => stream.write_all(b"+OK\r\n").await.context("Send OK"),
         ParseCommand::Echo { k } => stream.write_all(k.as_bytes()).await.context("Send ECHO"),
+        ParseCommand::Psync { id, offset } => handle_psync(id, offset, stream).await,
         ParseCommand::Info { k } => handle_info(k, stream).await,
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender, stream).await,
         ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender, stream).await,
@@ -45,8 +48,10 @@ async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()
             "slave"
         };
 
-        let info = to_string(&format_args!("role:{role}\r\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\r\nmaster_repl_offset:0"))
-            .context("Serialize replication info")?;
+        let info = to_string(&format_args!(
+            "role:{role}\r\nmaster_replid:{RESP_ID}\r\nmaster_repl_offset:0"
+        ))
+        .context("Serialize replication info")?;
 
         stream
             .write_all(info.as_bytes())
@@ -125,4 +130,15 @@ async fn handle_xread(
         .write_all(response.as_bytes())
         .await
         .context("Send XREAD result")
+}
+
+async fn handle_psync(
+    _id: String,
+    _offset: String,
+    stream: &mut WriteHalf<'_>,
+) -> anyhow::Result<()> {
+    stream
+        .write_all(format!("+FULLRESYNC {RESP_ID} 0\r\n").as_bytes())
+        .await
+        .context("")
 }
