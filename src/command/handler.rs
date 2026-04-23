@@ -1,9 +1,8 @@
 use anyhow::Context;
-use clap::Parser;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 
 use crate::{
-    Cli,
+    CLI,
     command::{Command, ParseCommand},
     resp::ser::to_string,
 };
@@ -17,6 +16,7 @@ pub async fn handle_request(
 
     match command {
         ParseCommand::Ping => stream.write_all(b"+PONG\r\n").await.context("Send PONG"),
+        ParseCommand::ReplConf(_) => stream.write_all(b"+OK\r\n").await.context("Send OK"),
         ParseCommand::Echo { k } => stream.write_all(k.as_bytes()).await.context("Send ECHO"),
         ParseCommand::Info { k } => handle_info(k, stream).await,
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender, stream).await,
@@ -39,8 +39,7 @@ pub async fn handle_request(
 
 async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()> {
     if k.eq_ignore_ascii_case("replication") {
-        let cli = Cli::parse();
-        let role = if cli.replicaof.is_none() {
+        let role = if CLI.replicaof.is_none() {
             "master"
         } else {
             "slave"

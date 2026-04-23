@@ -1,14 +1,14 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque, hash_map::Entry},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use futures_util::StreamExt;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc::Sender,
 };
@@ -45,30 +45,17 @@ struct Cli {
     replicaof: Option<String>,
 }
 
+static CLI: LazyLock<Cli> = LazyLock::new(Cli::parse);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Logs from your program will appear here!");
 
-    let cli = Cli::parse();
-
-    let listener = TcpListener::bind(("127.0.0.1", cli.port))
+    let listener = TcpListener::bind(("127.0.0.1", CLI.port))
         .await
         .context("Bind listener")?;
 
-    if let Some(replicaof) = cli.replicaof {
-        let (address, port) = replicaof
-            .split_once(' ')
-            .context("Unexpected replicaof format, expected `address port`")?;
-        let port = port
-            .parse()
-            .with_context(|| format!("Unvalid port: `{port}`"))?;
-
-        let mut master = TcpStream::connect((address, port)).await.context("")?;
-        master
-            .write_all(b"*1\r\n$4\r\nPING\r\n")
-            .await
-            .context("Send PING to master")?;
-    }
+    tokio::spawn(handle_child(CLI.replicaof.as_deref()));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
 
@@ -498,6 +485,54 @@ async fn main() -> anyhow::Result<()> {
 
         tokio::spawn(handle(socket, tx.clone()));
     }
+}
+
+async fn handle_child(replicaof: Option<&str>) -> anyhow::Result<()> {
+    if let Some(replicaof) = replicaof {
+        let (address, port) = replicaof
+            .split_once(' ')
+            .context("Unexpected replicaof format, expected `address port`")?;
+        let port = port
+            .parse()
+            .with_context(|| format!("Unvalid port: `{port}`"))?;
+
+        let mut master = TcpStream::connect((address, port))
+            .await
+            .context("Connect to master")?;
+        let mut buf = [0; 512];
+
+        master
+            .write_all(b"*1\r\n$4\r\nPING\r\n")
+            .await
+            .context("Send PING to master")?;
+
+        let _pong = master
+            .read(&mut buf)
+            .await
+            .context("Read PONG from master")?;
+
+        master
+            .write_all(
+                to_string(&["REPLCONF", "listening-port", &format!("{}", CLI.port)])
+                    .context("Serialize REPLCONF listening-port")?
+                    .as_bytes(),
+            )
+            .await
+            .context("Send REPLCONF listening-port to master")?;
+
+        let _ok = master.read(&mut buf).await.context("Read OK from master")?;
+
+        master
+            .write_all(
+                to_string(&["REPLCONF", "capa", "psync2"])
+                    .context("Serialize REPLCONF listening-port")?
+                    .as_bytes(),
+            )
+            .await
+            .context("Send REPLCONF listening-port to master")?;
+    }
+
+    Ok(())
 }
 
 fn handle_list_waiters(

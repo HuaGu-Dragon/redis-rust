@@ -35,11 +35,17 @@ impl Display for Ty<'_> {
     }
 }
 
+pub enum ReplConf {
+    Port(u16),
+    Capa(&'static str),
+}
+
 pub enum ParseCommand {
     Ping,
     Multi,
     Exec,
     Discard,
+    ReplConf(ReplConf),
     Echo {
         k: String,
     },
@@ -146,6 +152,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     _ => anyhow::bail!("Unexpected command: {com} with {k}"),
                 },
                 [com, args @ ..] => match com {
+                    conf if conf.eq_ignore_ascii_case("REPLCONF") => parse::parse_conf(args),
                     set if set.eq_ignore_ascii_case("SET") => parse::parse_set(args),
                     lpush if lpush.eq_ignore_ascii_case("LPUSH") => parse::parse_lpush(args),
                     rpush if rpush.eq_ignore_ascii_case("RPUSH") => parse::parse_rpush(args),

@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use crate::{
-    command::{ParseCommand, SetField},
+    command::{ParseCommand, ReplConf, SetField},
     resp::ser::to_string,
     stream::{parse_id, parse_start_end_id, parse_xread_id},
 };
@@ -26,6 +26,22 @@ pub fn parse_echo(k: &str) -> anyhow::Result<ParseCommand> {
     Ok(ParseCommand::Echo {
         k: to_string(&k).context("Serialize ECHO result")?,
     })
+}
+
+pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
+    let mut args = args.iter();
+
+    let sub = args.next().context("Parse subcommand")?.to_string();
+    let v = args.next().context("Parse value")?.to_string();
+
+    let conf = match sub.as_str() {
+        "port" => ReplConf::Port(v.parse().context("parse port")?),
+        // NOTE: currently we only support "psync2" capability, and hardcode it
+        "capa" => ReplConf::Capa("psync2"),
+        _ => anyhow::bail!("Unexpected REPLCONF key: {sub}"),
+    };
+
+    Ok(ParseCommand::ReplConf(conf))
 }
 
 pub fn parse_set(args: &[&str]) -> anyhow::Result<ParseCommand> {
