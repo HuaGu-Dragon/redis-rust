@@ -35,7 +35,7 @@ pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     let v = args.next().context("Parse value")?.to_string();
 
     let conf = match sub.as_str() {
-        "port" => ReplConf::Port(v.parse().context("parse port")?),
+        "listening-port" => ReplConf::Port(v.parse().context("parse port")?),
         // NOTE: currently we only support "psync2" capability, and hardcode it
         "capa" => ReplConf::Capa("psync2"),
         _ => anyhow::bail!("Unexpected REPLCONF key: {sub}"),
