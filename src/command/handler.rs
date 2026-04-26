@@ -2,7 +2,7 @@ use anyhow::Context;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 
 use crate::{
-    CLI,
+    CLI, EMPTY_RDB,
     command::{Command, ParseCommand},
     resp::ser::to_string,
 };
@@ -140,5 +140,12 @@ async fn handle_psync(
     stream
         .write_all(format!("+FULLRESYNC {RESP_ID} 0\r\n").as_bytes())
         .await
-        .context("")
+        .context("Send PSYNC response")?;
+
+    stream
+        .write_all(format!("${}\r\n", EMPTY_RDB.len()).as_bytes())
+        .await
+        .context("Write header")?;
+
+    stream.write_all(EMPTY_RDB).await.context("Write RDB")
 }

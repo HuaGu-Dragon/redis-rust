@@ -29,6 +29,7 @@ mod decoder;
 mod resp;
 mod stream;
 
+pub const EMPTY_RDB: &[u8] = include_bytes!("empty.rdb");
 type ListWaitQueue = VecDeque<tokio::sync::oneshot::Sender<Cow<'static, str>>>;
 
 #[derive(Default)]
