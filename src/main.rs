@@ -611,7 +611,7 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .context("Read RDB data from master")?;
 
         // Now handle subsequent commands from the master
-        handle_replica_internal(reader, tx)
+        handle_replica(reader, tx)
             .await
             .context("Handle master connection")?;
     }
@@ -783,14 +783,16 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
     Ok(())
 }
 
-async fn handle_replica_internal(
+async fn handle_replica(
     reader: BufReader<TcpStream>,
     mut sender: Sender<Command>,
 ) -> anyhow::Result<()> {
+    let buffer = reader.buffer().to_vec();
     let inner = reader.into_inner();
     let (inner_reader, _) = inner.into_split();
 
     let mut framed = FramedRead::new(inner_reader, CommandDecoder);
+    framed.read_buffer_mut().extend_from_slice(&buffer);
 
     while let Some(com) = framed.next().await {
         let com = com?;

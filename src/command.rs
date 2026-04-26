@@ -35,11 +35,13 @@ impl Display for Ty<'_> {
     }
 }
 
+#[derive(Debug)]
 pub enum ReplConf {
     Port(u16),
     Capa(&'static str),
 }
 
+#[derive(Debug)]
 pub enum ParseCommand {
     Ping,
     Multi,
@@ -176,6 +178,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
     }
 }
 
+#[derive(Debug)]
 pub enum SetField {
     EX(usize),
     PX(usize),
