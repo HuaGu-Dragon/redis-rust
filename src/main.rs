@@ -516,22 +516,30 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .parse()
             .with_context(|| format!("Unvalid port: `{port}`"))?;
 
-        let mut master = TcpStream::connect((address, port))
+        let master = TcpStream::connect((address, port))
             .await
             .context("Connect to master")?;
-        let mut buf = [0; 512];
 
-        master
+        // Use BufReader to properly manage buffering
+        let mut reader = BufReader::new(master);
+        let mut buf = Vec::new();
+
+        // Send PING
+        reader
+            .get_mut()
             .write_all(b"*1\r\n$4\r\nPING\r\n")
             .await
             .context("Send PING to master")?;
 
-        let _pong = master
-            .read(&mut buf)
+        buf.clear();
+        reader
+            .read_until(b'\n', &mut buf)
             .await
             .context("Read PONG from master")?;
 
-        master
+        // Send REPLCONF listening-port
+        reader
+            .get_mut()
             .write_all(
                 to_string(&["REPLCONF", "listening-port", &format!("{}", CLI.port)])
                     .context("Serialize REPLCONF listening-port")?
@@ -540,9 +548,15 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .await
             .context("Send REPLCONF listening-port to master")?;
 
-        let _ok = master.read(&mut buf).await.context("Read OK from master")?;
+        buf.clear();
+        reader
+            .read_until(b'\n', &mut buf)
+            .await
+            .context("Read OK from master")?;
 
-        master
+        // Send REPLCONF capa
+        reader
+            .get_mut()
             .write_all(
                 to_string(&["REPLCONF", "capa", "psync2"])
                     .context("Serialize REPLCONF capa")?
@@ -551,9 +565,15 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .await
             .context("Send REPLCONF capa to master")?;
 
-        let _ok = master.read(&mut buf).await.context("Read OK from master")?;
+        buf.clear();
+        reader
+            .read_until(b'\n', &mut buf)
+            .await
+            .context("Read OK from master")?;
 
-        master
+        // Send PSYNC
+        reader
+            .get_mut()
             .write_all(
                 to_string(&["PSYNC", "?", "-1"])
                     .context("Serialize PSYNC")?
@@ -562,35 +582,36 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .await
             .context("Send PSYNC to master")?;
 
-        let (mut reader, _writer) = master.split();
-        let mut header_buf = [0u8; 1024];
+        // Read FULLRESYNC line
+        buf.clear();
+        reader
+            .read_until(b'\n', &mut buf)
+            .await
+            .context("Read FULLRESYNC from master")?;
 
-        let n = reader.read(&mut header_buf).await?;
+        // Read RDB size line
+        buf.clear();
+        reader
+            .read_until(b'\n', &mut buf)
+            .await
+            .context("Read RDB size from master")?;
 
-        let resp_str = std::str::from_utf8(&header_buf[..n])?;
-        if let Some(dollar_pos) = resp_str.rfind('$')
-            && let Some(newline_pos) = resp_str[dollar_pos..].find('\r')
-        {
-            let size_str = &resp_str[dollar_pos + 1..dollar_pos + newline_pos];
-            let rdb_size: usize = size_str.parse()?;
+        let size_str = std::str::from_utf8(&buf)
+            .context("Invalid UTF-8 in RDB size")?
+            .trim_matches(|c: char| c == '$' || c == '\r' || c == '\n');
+        let rdb_size: usize = size_str
+            .parse()
+            .with_context(|| format!("Invalid RDB size: {size_str}"))?;
 
-            let rdb_start_in_header = dollar_pos + newline_pos + 2;
+        // Read RDB data (and discard it)
+        let mut rdb_buf = vec![0u8; rdb_size];
+        reader
+            .read_exact(&mut rdb_buf)
+            .await
+            .context("Read RDB data from master")?;
 
-            let already_read = n - rdb_start_in_header;
-            let mut remaining = rdb_size - already_read;
-
-            let mut discard_buf = [0u8; 4096];
-            while remaining > 0 {
-                let to_read = remaining.min(4096);
-                let n = reader.read(&mut discard_buf[..to_read]).await?;
-                if n == 0 {
-                    anyhow::bail!("Connection closed while reading RDB");
-                }
-                remaining -= n;
-            }
-        }
-
-        handle_replica(master, tx)
+        // Now handle subsequent commands from the master
+        handle_replica_internal(reader, tx)
             .await
             .context("Handle master connection")?;
     }
@@ -762,9 +783,14 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
     Ok(())
 }
 
-async fn handle_replica(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
-    let (reader, mut _writer) = stream.split();
-    let mut framed = FramedRead::new(reader, CommandDecoder);
+async fn handle_replica_internal(
+    reader: BufReader<TcpStream>,
+    mut sender: Sender<Command>,
+) -> anyhow::Result<()> {
+    let inner = reader.into_inner();
+    let (inner_reader, _) = inner.into_split();
+
+    let mut framed = FramedRead::new(inner_reader, CommandDecoder);
 
     while let Some(com) = framed.next().await {
         let com = com?;
