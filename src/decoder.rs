@@ -31,15 +31,15 @@ impl Decoder for CommandDecoder {
         };
 
         match resp::de::from_str::<Ty>(buf) {
-            Ok(ty) => {
+            Ok((ty, consumed)) => {
                 let command = ty.try_into()?;
 
                 // TODO: this should not in decoder, need to refactor
                 if is_write_command(&command) {
-                    let _ = WRITE_COMMANDS_TX.send(buf.to_string());
+                    let _ = WRITE_COMMANDS_TX.send(buf[..consumed].to_string());
                 }
 
-                src.advance(buf.len());
+                src.advance(consumed);
                 Ok(Some(command))
             }
             Err(Error::Eof | Error::Syntax) => anyhow::bail!(""),

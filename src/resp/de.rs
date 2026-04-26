@@ -19,17 +19,14 @@ impl<'de> Deserializer<'de> {
     }
 }
 
-pub fn from_str<'a, T>(s: &'a str) -> Result<T>
+pub fn from_str<'a, T>(s: &'a str) -> Result<(T, usize)>
 where
     T: Deserialize<'a>,
 {
     let mut deserializer = Deserializer::from_str(s);
     let t = T::deserialize(&mut deserializer)?;
-    if deserializer.input.is_empty() {
-        Ok(t)
-    } else {
-        Err(Error::TrailingCharacters)
-    }
+    let consumed = s.len() - deserializer.input.len();
+    Ok((t, consumed))
 }
 
 impl<'de> Deserializer<'de> {
@@ -373,28 +370,29 @@ impl<'a, 'de> SeqAccess<'de> for RespAccess<'a, 'de> {
 
 #[test]
 fn test_simple_str() {
-    assert_eq!("OK", from_str::<&'static str>("+OK\r\n").unwrap());
+    assert_eq!("OK", from_str::<&'static str>("+OK\r\n").unwrap().0);
 }
 
 #[test]
 fn test_bulk_str() {
-    assert_eq!("", from_str::<&'static str>("$0\r\n\r\n").unwrap());
+    assert_eq!("", from_str::<&'static str>("$0\r\n\r\n").unwrap().0);
 
     assert_eq!(
         "hello",
-        from_str::<&'static str>("$5\r\nhello\r\n").unwrap()
+        from_str::<&'static str>("$5\r\nhello\r\n").unwrap().0
     );
 }
 
 #[test]
 fn test_array() {
-    let v: Vec<&'static str> = Vec::new();
-    assert_eq!(v, from_str::<Vec<&'static str>>("*0\r\n").unwrap());
+    let v: Vec<&str> = vec![];
+    assert_eq!(v, from_str::<Vec<&'static str>>("*0\r\n").unwrap().0);
 
     assert_eq!(
-        ["hello", "world"],
+        &["hello", "world"],
         from_str::<Vec<&'static str>>("*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n")
             .unwrap()
+            .0
             .as_slice()
     );
 }
@@ -412,29 +410,29 @@ fn test_enum() {
 
     let j = "+OK\r\n";
     let expected = E::String("OK");
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = "$0\r\n\r\n";
     let expected = E::String("");
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = "$5\r\nhello\r\n";
     let expected = E::String("hello");
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = "*0\r\n";
     let expected = E::Array(Vec::new());
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = ":0\r\n";
     let expected = E::PositiveInteger(0);
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = ":1000\r\n";
     let expected = E::PositiveInteger(1000);
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 
     let j = "*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n";
     let expected = E::Array(vec![E::String("hello"), E::String("world")]);
-    assert_eq!(expected, from_str(j).unwrap());
+    assert_eq!(expected, from_str(j).unwrap().0);
 }
