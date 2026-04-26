@@ -16,7 +16,7 @@ use tokio::{
 use tokio_util::codec::FramedRead;
 
 use crate::{
-    command::{Command, ParseCommand, SetField},
+    command::{Command, ParseCommand, SetField, handler::RESP_ID},
     db::{DataType, DbValue, Stream},
     decoder::CommandDecoder,
     resp::ser::to_string,
@@ -76,9 +76,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("Bind listener")?;
 
-    tokio::spawn(handle_child(CLI.replicaof.as_deref()));
-
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+
+    tokio::spawn(handle_child(CLI.replicaof.as_deref(), tx.clone()));
 
     tokio::spawn(async move {
         let mut cache: HashMap<String, DbValue> = HashMap::new();
@@ -508,7 +508,7 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn handle_child(replicaof: Option<&str>) -> anyhow::Result<()> {
+async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::Result<()> {
     if let Some(replicaof) = replicaof {
         let (address, port) = replicaof
             .split_once(' ')
@@ -562,6 +562,15 @@ async fn handle_child(replicaof: Option<&str>) -> anyhow::Result<()> {
             )
             .await
             .context("Send PSYNC to master")?;
+
+        let _rdb = master
+            .read(&mut buf)
+            .await
+            .context("Read RDB from master")?;
+
+        handle_replica(master, tx)
+            .await
+            .context("Handle master connection")?;
     }
 
     Ok(())
@@ -649,7 +658,17 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
         let com = com?;
 
         if matches!(com, ParseCommand::Psync { .. }) {
-            crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
+            writer
+                .write_all(format!("+FULLRESYNC {RESP_ID} 0\r\n").as_bytes())
+                .await
+                .context("Send PSYNC response")?;
+
+            writer
+                .write_all(format!("${}\r\n", EMPTY_RDB.len()).as_bytes())
+                .await
+                .context("Write header")?;
+
+            writer.write_all(EMPTY_RDB).await.context("Write RDB")?;
 
             let mut rx = WRITE_COMMANDS_TX.subscribe();
             while let Ok(cmd) = rx.recv().await {
@@ -717,6 +736,20 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
         }
 
         crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
+    }
+    Ok(())
+}
+
+async fn handle_replica(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
+    let (reader, mut _writer) = stream.split();
+    let mut framed = FramedRead::new(reader, CommandDecoder);
+
+    while let Some(com) = framed.next().await {
+        let com = com?;
+
+        if is_write_command(&com) {
+            let _ = crate::command::handler::process_request(com, &mut sender).await?;
+        }
     }
     Ok(())
 }

@@ -1,46 +1,54 @@
+use std::borrow::Cow;
+
 use anyhow::Context;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 
 use crate::{
-    CLI, EMPTY_RDB,
+    CLI,
     command::{Command, ParseCommand},
     resp::ser::to_string,
 };
 
-const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
+pub const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
+
+pub async fn process_request(
+    command: ParseCommand,
+    sender: &mut Sender<Command>,
+) -> anyhow::Result<Cow<'static, str>> {
+    match command {
+        ParseCommand::Ping => Ok(Cow::Borrowed("+PONG\r\n")),
+        ParseCommand::ReplConf(_) => Ok(Cow::Borrowed("+OK\r\n")),
+        ParseCommand::Echo { k } => Ok(k.into()),
+        ParseCommand::Info { k } => handle_info(k).await,
+        ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender).await,
+        ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender).await,
+        _ => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+
+            sender
+                .send(Command::new(command, tx))
+                .await
+                .context("Send request")?;
+
+            rx.await.context("Receive result")
+        }
+    }
+}
 
 pub async fn handle_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
     stream: &mut WriteHalf<'_>,
 ) -> anyhow::Result<()> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let result = process_request(command, sender).await?;
 
-    match command {
-        ParseCommand::Ping => stream.write_all(b"+PONG\r\n").await.context("Send PONG"),
-        ParseCommand::ReplConf(_) => stream.write_all(b"+OK\r\n").await.context("Send OK"),
-        ParseCommand::Echo { k } => stream.write_all(k.as_bytes()).await.context("Send ECHO"),
-        ParseCommand::Psync { id, offset } => handle_psync(id, offset, stream).await,
-        ParseCommand::Info { k } => handle_info(k, stream).await,
-        ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender, stream).await,
-        ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender, stream).await,
-        _ => {
-            sender
-                .send(Command::new(command, tx))
-                .await
-                .context("Send request")?;
-
-            let result = rx.await.context("Receive INCR result")?;
-
-            stream
-                .write_all(result.as_bytes())
-                .await
-                .context("Send result")
-        }
-    }
+    stream
+        .write_all(result.as_bytes())
+        .await
+        .context("Send result")
 }
 
-async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()> {
+async fn handle_info(k: String) -> anyhow::Result<Cow<'static, str>> {
     if k.eq_ignore_ascii_case("replication") {
         let role = if CLI.replicaof.is_none() {
             "master"
@@ -53,21 +61,17 @@ async fn handle_info(k: String, stream: &mut WriteHalf<'_>) -> anyhow::Result<()
         ))
         .context("Serialize replication info")?;
 
-        stream
-            .write_all(info.as_bytes())
-            .await
-            .context("Send replication info")?;
+        return Ok(info.into());
     }
 
-    Ok(())
+    anyhow::bail!("-Err\r\n")
 }
 
 async fn handle_blpop(
     command: ParseCommand,
     timeout: f64,
     sender: &mut Sender<Command>,
-    stream: &mut WriteHalf<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Cow<'static, str>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
@@ -90,18 +94,14 @@ async fn handle_blpop(
         None => "*-1\r\n".into(),
     };
 
-    stream
-        .write_all(response.as_bytes())
-        .await
-        .context("Send BLPOP result")
+    Ok(response)
 }
 
 async fn handle_xread(
     command: ParseCommand,
     timeout: Option<u64>,
     sender: &mut Sender<Command>,
-    stream: &mut WriteHalf<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Cow<'static, str>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
@@ -126,26 +126,5 @@ async fn handle_xread(
         None => "*-1\r\n".into(),
     };
 
-    stream
-        .write_all(response.as_bytes())
-        .await
-        .context("Send XREAD result")
-}
-
-async fn handle_psync(
-    _id: String,
-    _offset: String,
-    stream: &mut WriteHalf<'_>,
-) -> anyhow::Result<()> {
-    stream
-        .write_all(format!("+FULLRESYNC {RESP_ID} 0\r\n").as_bytes())
-        .await
-        .context("Send PSYNC response")?;
-
-    stream
-        .write_all(format!("${}\r\n", EMPTY_RDB.len()).as_bytes())
-        .await
-        .context("Write header")?;
-
-    stream.write_all(EMPTY_RDB).await.context("Write RDB")
+    Ok(response)
 }
