@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::broadcast,
     sync::mpsc::Sender,
 };
 use tokio_util::codec::FramedRead;
@@ -47,6 +48,25 @@ struct Cli {
 }
 
 static CLI: LazyLock<Cli> = LazyLock::new(Cli::parse);
+
+/// Global broadcast channel for propagating write commands to replicas
+static WRITE_COMMANDS_TX: LazyLock<broadcast::Sender<String>> = LazyLock::new(|| {
+    let (tx, _rx) = broadcast::channel(100);
+    tx
+});
+
+fn is_write_command(cmd: &ParseCommand) -> bool {
+    matches!(
+        cmd,
+        ParseCommand::Set { .. }
+            | ParseCommand::LPush { .. }
+            | ParseCommand::RPush { .. }
+            | ParseCommand::LPop { .. }
+            | ParseCommand::LPopMultiple { .. }
+            | ParseCommand::Xadd { .. }
+            | ParseCommand::Incr { .. }
+    )
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -627,6 +647,17 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
 
     while let Some(com) = framed.next().await {
         let com = com?;
+
+        if matches!(com, ParseCommand::Psync { .. }) {
+            crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
+
+            let mut rx = WRITE_COMMANDS_TX.subscribe();
+            while let Ok(cmd) = rx.recv().await {
+                let _ = writer.write_all(cmd.as_bytes()).await;
+            }
+            return Ok(());
+        }
+
         if matches!(com, ParseCommand::Multi) {
             transaction = true;
             writer

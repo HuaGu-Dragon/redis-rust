@@ -2,7 +2,9 @@ use bytes::Buf;
 use tokio_util::codec::Decoder;
 
 use crate::{
+    WRITE_COMMANDS_TX,
     command::{ParseCommand, Ty},
+    is_write_command,
     resp::{self, error::Error},
 };
 
@@ -31,6 +33,12 @@ impl Decoder for CommandDecoder {
         match resp::de::from_str::<Ty>(buf) {
             Ok(ty) => {
                 let command = ty.try_into()?;
+
+                // TODO: this should not in decoder, need to refactor
+                if is_write_command(&command) {
+                    let _ = WRITE_COMMANDS_TX.send(buf.to_string());
+                }
+
                 src.advance(buf.len());
                 Ok(Some(command))
             }
