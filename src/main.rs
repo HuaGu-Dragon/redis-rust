@@ -8,10 +8,9 @@ use std::{
 use anyhow::Context;
 use futures_util::StreamExt;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::broadcast,
-    sync::mpsc::Sender,
+    sync::{broadcast, mpsc::Sender},
 };
 use tokio_util::codec::FramedRead;
 
@@ -563,10 +562,33 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .await
             .context("Send PSYNC to master")?;
 
-        let _rdb = master
-            .read(&mut buf)
-            .await
-            .context("Read RDB from master")?;
+        let (mut reader, _writer) = master.split();
+        let mut header_buf = [0u8; 1024];
+
+        let n = reader.read(&mut header_buf).await?;
+
+        let resp_str = std::str::from_utf8(&header_buf[..n])?;
+        if let Some(dollar_pos) = resp_str.rfind('$')
+            && let Some(newline_pos) = resp_str[dollar_pos..].find('\r')
+        {
+            let size_str = &resp_str[dollar_pos + 1..dollar_pos + newline_pos];
+            let rdb_size: usize = size_str.parse()?;
+
+            let rdb_start_in_header = dollar_pos + newline_pos + 2;
+
+            let already_read = n - rdb_start_in_header;
+            let mut remaining = rdb_size - already_read;
+
+            let mut discard_buf = [0u8; 4096];
+            while remaining > 0 {
+                let to_read = remaining.min(4096);
+                let n = reader.read(&mut discard_buf[..to_read]).await?;
+                if n == 0 {
+                    anyhow::bail!("Connection closed while reading RDB");
+                }
+                remaining -= n;
+            }
+        }
 
         handle_replica(master, tx)
             .await
