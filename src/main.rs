@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc::Sender},
+    sync::mpsc::Sender,
 };
 use tokio_util::codec::FramedRead;
 
@@ -27,6 +27,7 @@ mod command;
 mod db;
 mod decoder;
 mod resp;
+mod server;
 mod stream;
 
 pub const EMPTY_RDB: &[u8] = include_bytes!("empty.rdb");
@@ -48,28 +49,11 @@ struct Cli {
 
 static CLI: LazyLock<Cli> = LazyLock::new(Cli::parse);
 
-/// Global broadcast channel for propagating write commands to replicas
-static WRITE_COMMANDS_TX: LazyLock<broadcast::Sender<String>> = LazyLock::new(|| {
-    let (tx, _rx) = broadcast::channel(100);
-    tx
-});
-
-fn is_write_command(cmd: &ParseCommand) -> bool {
-    matches!(
-        cmd,
-        ParseCommand::Set { .. }
-            | ParseCommand::LPush { .. }
-            | ParseCommand::RPush { .. }
-            | ParseCommand::LPop { .. }
-            | ParseCommand::LPopMultiple { .. }
-            | ParseCommand::Xadd { .. }
-            | ParseCommand::Incr { .. }
-    )
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     println!("Logs from your program will appear here!");
+
+    let state = std::sync::Arc::new(server::ServerState::new());
 
     let listener = TcpListener::bind(("127.0.0.1", CLI.port))
         .await
@@ -77,7 +61,11 @@ async fn main() -> anyhow::Result<()> {
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
 
-    tokio::spawn(handle_child(CLI.replicaof.as_deref(), tx.clone()));
+    tokio::spawn(handle_child(
+        CLI.replicaof.as_deref(),
+        tx.clone(),
+        state.clone(),
+    ));
 
     tokio::spawn(async move {
         let mut cache: HashMap<String, DbValue> = HashMap::new();
@@ -124,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
                     },
                     None => sender.send("+none\r\n".into()),
                 }
-                .expect(""),
+                .expect("the receiver drop"),
                 ParseCommand::Get { k } => match cache.get(&k) {
                     Some(s) => {
                         if let Some(expiry) = &s.expiry
@@ -503,11 +491,15 @@ async fn main() -> anyhow::Result<()> {
     loop {
         let (socket, _) = listener.accept().await.context("Accept connection")?;
 
-        tokio::spawn(handle(socket, tx.clone()));
+        tokio::spawn(handle(socket, tx.clone(), state.clone()));
     }
 }
 
-async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::Result<()> {
+async fn handle_child(
+    replicaof: Option<&str>,
+    tx: Sender<Command>,
+    state: std::sync::Arc<crate::server::ServerState>,
+) -> anyhow::Result<()> {
     if let Some(replicaof) = replicaof {
         let (address, port) = replicaof
             .split_once(' ')
@@ -611,7 +603,7 @@ async fn handle_child(replicaof: Option<&str>, tx: Sender<Command>) -> anyhow::R
             .context("Read RDB data from master")?;
 
         // Now handle subsequent commands from the master
-        handle_replica(reader, tx)
+        handle_replica(reader, tx, state)
             .await
             .context("Handle master connection")?;
     }
@@ -691,14 +683,29 @@ fn handle_stream_waiters(
     }
 }
 
-async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::Result<()> {
+async fn handle(
+    mut stream: TcpStream,
+    mut sender: Sender<Command>,
+    state: std::sync::Arc<crate::server::ServerState>,
+) -> anyhow::Result<()> {
+    let addr = stream.peer_addr().context("Get connection address")?;
     let (reader, mut writer) = stream.split();
     let mut transaction = false;
     let mut commands = Vec::new();
-    let mut framed = FramedRead::new(reader, CommandDecoder::default());
+    let mut framed = FramedRead::new(reader, CommandDecoder);
 
-    while let Some(com) = framed.next().await {
-        let com = com?;
+    while let Some(Ok((com, raw_bytes))) = framed.next().await {
+        if com.is_write()
+            || matches!(
+                com,
+                ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
+            )
+        {
+            state
+                .repl_offset
+                .fetch_add(raw_bytes.len(), std::sync::atomic::Ordering::Release);
+            let _ = state.write_tx.send(raw_bytes);
+        }
 
         if matches!(com, ParseCommand::Psync { .. }) {
             writer
@@ -713,24 +720,29 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
 
             writer.write_all(EMPTY_RDB).await.context("Write RDB")?;
 
-            let mut rx = WRITE_COMMANDS_TX.subscribe();
-            while let Ok(cmd) = rx.recv().await {
-                let _ = writer.write_all(cmd.as_bytes()).await;
-            }
-            return Ok(());
-        }
+            let mut rx = state.write_tx.subscribe();
+            state.replica_acks.lock().unwrap().insert(addr, 0);
 
-        if matches!(com, ParseCommand::Multi) {
+            loop {
+                tokio::select! {
+                    Ok(cmd) = rx.recv() => {
+                        writer.write_all(cmd.as_bytes()).await?;
+                    }
+                    Some(Ok((com, _))) = framed.next() => {
+                        if let ParseCommand::ReplConf(crate::command::ReplConf::Ack(offset)) = com {
+                            state.replica_acks.lock().unwrap().insert(addr, offset);
+                            state.wait_notify.notify_waiters();
+                        }
+                    }
+                }
+            }
+        } else if matches!(com, ParseCommand::Multi) {
             transaction = true;
             writer
                 .write_all("+OK\r\n".as_bytes())
                 .await
                 .context("Send OK response")?;
-
-            continue;
-        }
-
-        if matches!(com, ParseCommand::Exec) {
+        } else if matches!(com, ParseCommand::Exec) {
             if transaction {
                 transaction = false;
                 writer
@@ -739,7 +751,8 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
                     .context("Send EXEC array header")?;
 
                 for cmd in commands.drain(..) {
-                    crate::command::handler::handle_request(cmd, &mut sender, &mut writer).await?;
+                    crate::command::handler::handle_request(cmd, &mut sender, &mut writer, &state)
+                        .await?;
                 }
             } else {
                 writer
@@ -747,11 +760,7 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
                     .await
                     .context("Send OK response")?;
             }
-
-            continue;
-        }
-
-        if matches!(com, ParseCommand::Discard) {
+        } else if matches!(com, ParseCommand::Discard) {
             if transaction {
                 transaction = false;
                 writer
@@ -764,41 +773,39 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
                     .await
                     .context("Send OK response")?;
             }
-
-            continue;
-        }
-
-        if transaction {
+        } else if transaction {
             commands.push(com);
             writer
                 .write_all("+QUEUED\r\n".as_bytes())
                 .await
                 .context("Send response")?;
-
-            continue;
+        } else {
+            crate::command::handler::handle_request(com, &mut sender, &mut writer, &state).await?;
         }
-
-        crate::command::handler::handle_request(com, &mut sender, &mut writer).await?;
     }
+
     Ok(())
 }
 
 async fn handle_replica(
     reader: BufReader<TcpStream>,
     mut sender: Sender<Command>,
+    state: std::sync::Arc<crate::server::ServerState>,
 ) -> anyhow::Result<()> {
     let buffer = reader.buffer().to_vec();
     let inner = reader.into_inner();
     let (inner_reader, mut inner_writer) = inner.into_split();
 
-    let mut framed = FramedRead::new(inner_reader, CommandDecoder::default());
+    let mut framed = FramedRead::new(inner_reader, CommandDecoder);
     framed.read_buffer_mut().extend_from_slice(&buffer);
 
-    while let Some(com) = framed.next().await {
-        let com = com?;
+    let mut offset = 0;
 
-        if matches!(com, ParseCommand::ReplConf(command::ReplConf::GetAck)) {
-            let offset = framed.decoder().offset();
+    while let Some(Ok((com, raw_bytes))) = framed.next().await {
+        if matches!(
+            com,
+            ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
+        ) {
             inner_writer
                 .write_all(
                     to_string(&["REPLCONF", "ACK", &format!("{offset}")])
@@ -809,9 +816,11 @@ async fn handle_replica(
                 .context("Send OK response")?;
         }
 
-        if is_write_command(&com) {
-            let _ = crate::command::handler::process_request(com, &mut sender).await?;
+        if com.is_write() {
+            let _ = crate::command::handler::process_request(com, &mut sender, &state).await?;
         }
+
+        offset += raw_bytes.len();
     }
     Ok(())
 }

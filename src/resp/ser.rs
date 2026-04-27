@@ -339,3 +339,9 @@ fn test_array() {
     let expected = "*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n";
     assert_eq!(to_string(&vec!["hello", "world"]).unwrap(), expected);
 }
+#[test]
+fn test_serialize_replconf_ack() {
+    let offset = 0;
+    let res = crate::resp::ser::to_string(&["REPLCONF", "ACK", &format!("{offset}")]);
+    assert!(res.is_ok(), "{:?}", res);
+}

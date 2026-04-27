@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use anyhow::Context;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
@@ -7,6 +7,7 @@ use crate::{
     CLI,
     command::{Command, ParseCommand},
     resp::ser::to_string,
+    server::ServerState,
 };
 
 pub const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
@@ -14,6 +15,7 @@ pub const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
 pub async fn process_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
+    state: &Arc<ServerState>,
 ) -> anyhow::Result<Cow<'static, str>> {
     match command {
         ParseCommand::Ping => Ok(Cow::Borrowed("+PONG\r\n")),
@@ -22,6 +24,7 @@ pub async fn process_request(
         ParseCommand::Info { k } => handle_info(k).await,
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender).await,
         ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender).await,
+        ParseCommand::Wait { num, timeout } => handle_wait(num, timeout, state).await,
         _ => {
             let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -39,8 +42,9 @@ pub async fn handle_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
     stream: &mut WriteHalf<'_>,
+    state: &Arc<ServerState>,
 ) -> anyhow::Result<()> {
-    let result = process_request(command, sender).await?;
+    let result = process_request(command, sender, state).await?;
 
     stream
         .write_all(result.as_bytes())
@@ -127,4 +131,55 @@ async fn handle_xread(
     };
 
     Ok(response)
+}
+
+async fn handle_wait(
+    num: usize,
+    timeout: u64,
+    state: &Arc<ServerState>,
+) -> anyhow::Result<Cow<'static, str>> {
+    let master_offset = state.repl_offset.load(std::sync::atomic::Ordering::Acquire);
+
+    let count_valid_replicas = || {
+        let acks = state.replica_acks.lock().unwrap();
+        if master_offset == 0 {
+            acks.len()
+        } else {
+            acks.values()
+                .filter(|&&offset| offset >= master_offset)
+                .count()
+        }
+    };
+
+    let mut valid = count_valid_replicas();
+    if master_offset == 0 || valid >= num {
+        return Ok(to_string(&valid).context("Serialize WAIT response")?.into());
+    }
+
+    let com = to_string(&["REPLCONF", "GETACK", "*"]).context("Serialize REPLCONF GETACK")?;
+    let n = com.len();
+
+    state.write_tx.send(com).context("Send REPLCONF GETACK")?;
+
+    state
+        .repl_offset
+        .fetch_add(n, std::sync::atomic::Ordering::Release);
+
+    let duration = std::time::Duration::from_millis(timeout);
+    let _ = tokio::time::timeout(duration, async {
+        loop {
+            state.wait_notify.notified().await;
+
+            valid = count_valid_replicas();
+
+            if valid >= num {
+                break;
+            }
+        }
+    })
+    .await;
+
+    valid = count_valid_replicas();
+
+    Ok(to_string(&valid).context("Serialize WAIT response")?.into())
 }

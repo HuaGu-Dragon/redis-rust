@@ -2,28 +2,17 @@ use bytes::Buf;
 use tokio_util::codec::Decoder;
 
 use crate::{
-    WRITE_COMMANDS_TX,
     command::{ParseCommand, Ty},
-    is_write_command,
     resp::{self, error::Error},
 };
 
 #[derive(Default)]
-pub struct CommandDecoder {
-    bytes: usize,
-    current: usize,
-}
-
-impl CommandDecoder {
-    pub fn offset(&self) -> usize {
-        self.bytes - self.current
-    }
-}
+pub struct CommandDecoder;
 
 const MAX: usize = 1024;
 
 impl Decoder for CommandDecoder {
-    type Item = ParseCommand;
+    type Item = (ParseCommand, String);
 
     type Error = anyhow::Error;
 
@@ -43,21 +32,10 @@ impl Decoder for CommandDecoder {
         match resp::de::from_str::<Ty>(buf) {
             Ok((ty, consumed)) => {
                 let command = ty.try_into()?;
-
-                // TODO: this should not in decoder, need to refactor
-                if is_write_command(&command)
-                    || matches!(
-                        command,
-                        ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
-                    )
-                {
-                    let _ = WRITE_COMMANDS_TX.send(buf[..consumed].to_string());
-                }
+                let raw_bytes = buf[..consumed].to_string();
 
                 src.advance(consumed);
-                self.bytes += consumed;
-                self.current = consumed;
-                Ok(Some(command))
+                Ok(Some((command, raw_bytes)))
             }
             Err(Error::Eof | Error::Syntax) => anyhow::bail!(""),
             Err(_) => Ok(None),

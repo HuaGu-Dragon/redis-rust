@@ -35,14 +35,36 @@ pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     let v = args.next().context("Parse value")?.to_string();
 
     let conf = match sub.as_str() {
-        "listening-port" => ReplConf::Port(v.parse().context("parse port")?),
+        port if port.eq_ignore_ascii_case("listening-port") => {
+            ReplConf::Port(v.parse().context("parse port")?)
+        }
         // NOTE: currently we only support "psync2" capability, and hardcode it
-        "capa" => ReplConf::Capa("psync2"),
-        "GETACK" => ReplConf::GetAck,
+        capa if capa.eq_ignore_ascii_case("capa") => ReplConf::Capa("psync2"),
+        get if get.eq_ignore_ascii_case("getack") => ReplConf::GetAck,
+        ack if ack.eq_ignore_ascii_case("ack") => {
+            ReplConf::Ack(v.parse().context("parse ack offset")?)
+        }
         _ => anyhow::bail!("Unexpected REPLCONF key: {sub}"),
     };
 
     Ok(ParseCommand::ReplConf(conf))
+}
+
+pub fn parse_wait(args: &[&str]) -> anyhow::Result<ParseCommand> {
+    let mut args = args.iter();
+
+    let num = args
+        .next()
+        .context("Deser num")?
+        .parse()
+        .context("Parse num")?;
+    let timeout = args
+        .next()
+        .context("Deser timeout")?
+        .parse()
+        .context("Parse timeout")?;
+
+    Ok(ParseCommand::Wait { num, timeout })
 }
 
 pub fn parse_psync(args: &[&str]) -> anyhow::Result<ParseCommand> {

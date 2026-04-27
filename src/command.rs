@@ -54,6 +54,10 @@ pub enum ParseCommand {
         id: String,
         offset: String,
     },
+    Wait {
+        num: usize,
+        timeout: u64,
+    },
     Echo {
         k: String,
     },
@@ -161,6 +165,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                 },
                 [com, args @ ..] => match com {
                     conf if conf.eq_ignore_ascii_case("REPLCONF") => parse::parse_conf(args),
+                    wait if wait.eq_ignore_ascii_case("WAIT") => parse::parse_wait(args),
                     psync if psync.eq_ignore_ascii_case("PSYNC") => parse::parse_psync(args),
                     set if set.eq_ignore_ascii_case("SET") => parse::parse_set(args),
                     lpush if lpush.eq_ignore_ascii_case("LPUSH") => parse::parse_lpush(args),
@@ -184,4 +189,19 @@ impl TryFrom<Ty<'_>> for ParseCommand {
 pub enum SetField {
     EX(usize),
     PX(usize),
+}
+
+impl ParseCommand {
+    pub fn is_write(&self) -> bool {
+        matches!(
+            self,
+            ParseCommand::Set { .. }
+                | ParseCommand::LPush { .. }
+                | ParseCommand::RPush { .. }
+                | ParseCommand::LPop { .. }
+                | ParseCommand::LPopMultiple { .. }
+                | ParseCommand::Xadd { .. }
+                | ParseCommand::Incr { .. }
+        )
+    }
 }
