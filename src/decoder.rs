@@ -35,7 +35,12 @@ impl Decoder for CommandDecoder {
                 let command = ty.try_into()?;
 
                 // TODO: this should not in decoder, need to refactor
-                if is_write_command(&command) {
+                if is_write_command(&command)
+                    || matches!(
+                        command,
+                        ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
+                    )
+                {
                     let _ = WRITE_COMMANDS_TX.send(buf[..consumed].to_string());
                 }
 

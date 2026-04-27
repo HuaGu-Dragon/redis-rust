@@ -39,6 +39,8 @@ impl Display for Ty<'_> {
 pub enum ReplConf {
     Port(u16),
     Capa(&'static str),
+    GetAck,
+    Ack(usize),
 }
 
 #[derive(Debug)]

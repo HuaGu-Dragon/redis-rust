@@ -789,13 +789,24 @@ async fn handle_replica(
 ) -> anyhow::Result<()> {
     let buffer = reader.buffer().to_vec();
     let inner = reader.into_inner();
-    let (inner_reader, _) = inner.into_split();
+    let (inner_reader, mut inner_writer) = inner.into_split();
 
     let mut framed = FramedRead::new(inner_reader, CommandDecoder);
     framed.read_buffer_mut().extend_from_slice(&buffer);
 
     while let Some(com) = framed.next().await {
         let com = com?;
+
+        if matches!(com, ParseCommand::ReplConf(command::ReplConf::GetAck)) {
+            inner_writer
+                .write_all(
+                    to_string(&["REPLCONF", "ACK", "0"])
+                        .context("Serialize ack command")?
+                        .as_bytes(),
+                )
+                .await
+                .context("Send OK response")?;
+        }
 
         if is_write_command(&com) {
             let _ = crate::command::handler::process_request(com, &mut sender).await?;
