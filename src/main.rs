@@ -695,7 +695,7 @@ async fn handle(mut stream: TcpStream, mut sender: Sender<Command>) -> anyhow::R
     let (reader, mut writer) = stream.split();
     let mut transaction = false;
     let mut commands = Vec::new();
-    let mut framed = FramedRead::new(reader, CommandDecoder);
+    let mut framed = FramedRead::new(reader, CommandDecoder::default());
 
     while let Some(com) = framed.next().await {
         let com = com?;
@@ -791,16 +791,17 @@ async fn handle_replica(
     let inner = reader.into_inner();
     let (inner_reader, mut inner_writer) = inner.into_split();
 
-    let mut framed = FramedRead::new(inner_reader, CommandDecoder);
+    let mut framed = FramedRead::new(inner_reader, CommandDecoder::default());
     framed.read_buffer_mut().extend_from_slice(&buffer);
 
     while let Some(com) = framed.next().await {
         let com = com?;
 
         if matches!(com, ParseCommand::ReplConf(command::ReplConf::GetAck)) {
+            let offset = framed.decoder().offset();
             inner_writer
                 .write_all(
-                    to_string(&["REPLCONF", "ACK", "0"])
+                    to_string(&["REPLCONF", "ACK", &format!("{offset}")])
                         .context("Serialize ack command")?
                         .as_bytes(),
                 )

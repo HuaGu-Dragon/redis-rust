@@ -8,7 +8,17 @@ use crate::{
     resp::{self, error::Error},
 };
 
-pub struct CommandDecoder;
+#[derive(Default)]
+pub struct CommandDecoder {
+    bytes: usize,
+    current: usize,
+}
+
+impl CommandDecoder {
+    pub fn offset(&self) -> usize {
+        self.bytes - self.current
+    }
+}
 
 const MAX: usize = 1024;
 
@@ -45,6 +55,8 @@ impl Decoder for CommandDecoder {
                 }
 
                 src.advance(consumed);
+                self.bytes += consumed;
+                self.current = consumed;
                 Ok(Some(command))
             }
             Err(Error::Eof | Error::Syntax) => anyhow::bail!(""),
