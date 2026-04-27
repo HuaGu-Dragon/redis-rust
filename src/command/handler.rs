@@ -49,7 +49,8 @@ pub async fn handle_request(
     stream
         .write_all(result.as_bytes())
         .await
-        .context("Send result")
+        .context("Send result")?;
+    stream.flush().await.context("Flush stream")
 }
 
 async fn handle_info(k: String) -> anyhow::Result<Cow<'static, str>> {

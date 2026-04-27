@@ -522,6 +522,11 @@ async fn handle_child(
             .write_all(b"*1\r\n$4\r\nPING\r\n")
             .await
             .context("Send PING to master")?;
+        reader
+            .get_mut()
+            .flush()
+            .await
+            .context("Flush PING to master")?;
 
         buf.clear();
         reader
@@ -539,6 +544,11 @@ async fn handle_child(
             )
             .await
             .context("Send REPLCONF listening-port to master")?;
+        reader
+            .get_mut()
+            .flush()
+            .await
+            .context("Flush REPLCONF to master")?;
 
         buf.clear();
         reader
@@ -556,6 +566,11 @@ async fn handle_child(
             )
             .await
             .context("Send REPLCONF capa to master")?;
+        reader
+            .get_mut()
+            .flush()
+            .await
+            .context("Flush REPLCONF to master")?;
 
         buf.clear();
         reader
@@ -573,6 +588,11 @@ async fn handle_child(
             )
             .await
             .context("Send PSYNC to master")?;
+        reader
+            .get_mut()
+            .flush()
+            .await
+            .context("Flush PSYNC to master")?;
 
         // Read FULLRESYNC line
         buf.clear();
@@ -695,16 +715,12 @@ async fn handle(
     let mut framed = FramedRead::new(reader, CommandDecoder);
 
     while let Some(Ok((com, raw_bytes))) = framed.next().await {
-        if com.is_write()
-            || matches!(
-                com,
-                ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
-            )
-        {
+        if com.is_write() || matches!(com, ParseCommand::ReplConf(command::ReplConf::GetAck)) {
+            let n = raw_bytes.len();
+            let _ = state.write_tx.send(raw_bytes).context("Send write command");
             state
                 .repl_offset
-                .fetch_add(raw_bytes.len(), std::sync::atomic::Ordering::Release);
-            let _ = state.write_tx.send(raw_bytes);
+                .fetch_add(n, std::sync::atomic::Ordering::Release);
         }
 
         if matches!(com, ParseCommand::Psync { .. }) {
@@ -719,6 +735,7 @@ async fn handle(
                 .context("Write header")?;
 
             writer.write_all(EMPTY_RDB).await.context("Write RDB")?;
+            writer.flush().await.context("Flush RDB to master")?;
 
             let mut rx = state.write_tx.subscribe();
             state.replica_acks.lock().unwrap().insert(addr, 0);
@@ -727,6 +744,7 @@ async fn handle(
                 tokio::select! {
                     Ok(cmd) = rx.recv() => {
                         writer.write_all(cmd.as_bytes()).await?;
+                        writer.flush().await.context("Flush command to master")?;
                     }
                     Some(Ok((com, _))) = framed.next() => {
                         if let ParseCommand::ReplConf(crate::command::ReplConf::Ack(offset)) = com {
@@ -742,6 +760,10 @@ async fn handle(
                 .write_all("+OK\r\n".as_bytes())
                 .await
                 .context("Send OK response")?;
+            writer
+                .flush()
+                .await
+                .context("Flush OK response to master")?;
         } else if matches!(com, ParseCommand::Exec) {
             if transaction {
                 transaction = false;
@@ -759,6 +781,10 @@ async fn handle(
                     .write_all("-ERR EXEC without MULTI\r\n".as_bytes())
                     .await
                     .context("Send OK response")?;
+                writer
+                    .flush()
+                    .await
+                    .context("Flush EXEC response to master")?;
             }
         } else if matches!(com, ParseCommand::Discard) {
             if transaction {
@@ -767,11 +793,13 @@ async fn handle(
                     .write_all("+OK\r\n".as_bytes())
                     .await
                     .context("Send OK response")?;
+                writer.flush().await?;
             } else {
                 writer
                     .write_all("-ERR DISCARD without MULTI\r\n".as_bytes())
                     .await
                     .context("Send OK response")?;
+                writer.flush().await?;
             }
         } else if transaction {
             commands.push(com);
@@ -779,6 +807,7 @@ async fn handle(
                 .write_all("+QUEUED\r\n".as_bytes())
                 .await
                 .context("Send response")?;
+            writer.flush().await?;
         } else {
             crate::command::handler::handle_request(com, &mut sender, &mut writer, &state).await?;
         }
@@ -806,6 +835,7 @@ async fn handle_replica(
             com,
             ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
         ) {
+            eprintln!("get here");
             inner_writer
                 .write_all(
                     to_string(&["REPLCONF", "ACK", &format!("{offset}")])
@@ -813,7 +843,8 @@ async fn handle_replica(
                         .as_bytes(),
                 )
                 .await
-                .context("Send OK response")?;
+                .context("Send ACK response")?;
+            inner_writer.flush().await.context("Flush ACK response")?;
         }
 
         if com.is_write() {
