@@ -835,7 +835,6 @@ async fn handle_replica(
             com,
             ParseCommand::ReplConf(crate::command::ReplConf::GetAck)
         ) {
-            eprintln!("get here");
             inner_writer
                 .write_all(
                     to_string(&["REPLCONF", "ACK", &format!("{offset}")])
