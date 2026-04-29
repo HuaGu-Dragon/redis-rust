@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use crate::{
-    command::{ParseCommand, ReplConf, SetField},
+    command::{ConfigArg, ParseCommand, ReplConf, SetField},
     resp::ser::to_string,
     stream::{parse_id, parse_start_end_id, parse_xread_id},
 };
@@ -48,6 +48,20 @@ pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     };
 
     Ok(ParseCommand::ReplConf(conf))
+}
+
+pub fn parse_config(args: &[&str]) -> anyhow::Result<ParseCommand> {
+    let mut args = args.iter();
+
+    let sub = args.next().context("Parse subcommand")?.to_string();
+    let k = args.next().context("Parse key")?.to_string();
+
+    let conf = match sub.as_str() {
+        get if get.eq_ignore_ascii_case("get") => ConfigArg::Get(k.parse().context("parse key")?),
+        _ => anyhow::bail!("Unexpected REPLCONF key: {sub}"),
+    };
+
+    Ok(ParseCommand::Config(conf))
 }
 
 pub fn parse_wait(args: &[&str]) -> anyhow::Result<ParseCommand> {

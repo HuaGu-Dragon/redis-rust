@@ -5,7 +5,7 @@ use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
 
 use crate::{
     CLI,
-    command::{Command, ParseCommand},
+    command::{Command, ConfigArg, ParseCommand},
     resp::ser::to_string,
     server::ServerState,
 };
@@ -25,6 +25,17 @@ pub async fn process_request(
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender).await,
         ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender).await,
         ParseCommand::Wait { num, timeout } => handle_wait(num, timeout, state).await,
+        ParseCommand::Config(ConfigArg::Get(k)) => match k {
+            dir if dir.eq_ignore_ascii_case("dir") => Ok(Cow::Owned(to_string(&[
+                "dir",
+                &CLI.dir.display().to_string(),
+            ])?)),
+            dbfile if dbfile.eq_ignore_ascii_case("dbfilename") => Ok(Cow::Owned(to_string(&[
+                "dbfilename",
+                &CLI.dbfilename.display().to_string(),
+            ])?)),
+            _ => todo!(),
+        },
         _ => {
             let (tx, rx) = tokio::sync::oneshot::channel();
 

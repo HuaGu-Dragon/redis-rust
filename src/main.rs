@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque, hash_map::Entry},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -45,6 +46,10 @@ struct Cli {
     port: u16,
     #[arg(short, long)]
     replicaof: Option<String>,
+    #[arg(short, long, default_value = "/tmp/redis-data")]
+    dir: PathBuf,
+    #[arg(short, long, default_value = "rdbfile")]
+    dbfilename: PathBuf,
 }
 
 static CLI: LazyLock<Cli> = LazyLock::new(Cli::parse);

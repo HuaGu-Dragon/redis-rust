@@ -44,6 +44,11 @@ pub enum ReplConf {
 }
 
 #[derive(Debug)]
+pub enum ConfigArg {
+    Get(String),
+}
+
+#[derive(Debug)]
 pub enum ParseCommand {
     Ping,
     Multi,
@@ -58,6 +63,7 @@ pub enum ParseCommand {
         num: usize,
         timeout: u64,
     },
+    Config(ConfigArg),
     Echo {
         k: String,
     },
@@ -165,6 +171,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                 },
                 [com, args @ ..] => match com {
                     conf if conf.eq_ignore_ascii_case("REPLCONF") => parse::parse_conf(args),
+                    config if config.eq_ignore_ascii_case("CONFIG") => parse::parse_config(args),
                     wait if wait.eq_ignore_ascii_case("WAIT") => parse::parse_wait(args),
                     psync if psync.eq_ignore_ascii_case("PSYNC") => parse::parse_psync(args),
                     set if set.eq_ignore_ascii_case("SET") => parse::parse_set(args),
