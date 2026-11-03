@@ -862,8 +862,11 @@ async fn handle_replica(
     let inner = reader.into_inner();
     let (inner_reader, mut inner_writer) = inner.into_split();
 
-    let mut framed = FramedRead::new(inner_reader, CommandDecoder);
-    framed.read_buffer_mut().extend_from_slice(&buffer);
+    // `FramedRead` reads from the socket before it tries to decode, so bytes already
+    // buffered (e.g. a command sent right after the RDB) would never be decoded.
+    // Chain them in front of the socket so they are read first.
+    let chained = tokio::io::AsyncReadExt::chain(std::io::Cursor::new(buffer), inner_reader);
+    let mut framed = FramedRead::new(chained, CommandDecoder);
 
     let mut offset = 0;
 
