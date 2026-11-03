@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::Context;
@@ -27,6 +27,7 @@ use clap::Parser;
 mod command;
 mod db;
 mod decoder;
+mod rdb;
 mod resp;
 mod server;
 mod stream;
@@ -72,8 +73,31 @@ async fn main() -> anyhow::Result<()> {
         state.clone(),
     ));
 
+    let mut initial_cache: HashMap<String, DbValue> = HashMap::new();
+    let rdb_path = CLI.dir.join(&CLI.dbfilename);
+    if tokio::fs::try_exists(&rdb_path).await.unwrap_or(false) {
+        let rdb = rdb::Rdb::new(&rdb_path).await.context("Load RDB file")?;
+        let (now_sys, now) = (SystemTime::now(), Instant::now());
+
+        for (key, entry) in rdb.data {
+            let expiry = entry.expiry.map(|at| match at.duration_since(now_sys) {
+                Ok(remaining) => now + remaining,
+                // Already expired; GET removes it lazily.
+                Err(_) => now,
+            });
+
+            initial_cache.insert(
+                key,
+                DbValue {
+                    data: DataType::String(entry.value),
+                    expiry,
+                },
+            );
+        }
+    }
+
     tokio::spawn(async move {
-        let mut cache: HashMap<String, DbValue> = HashMap::new();
+        let mut cache = initial_cache;
         let mut blocked_list_client: HashMap<String, ListWaitQueue> = HashMap::new();
         let mut blocked_stream_client: HashMap<String, Vec<StreamWaiter>> = HashMap::new();
 
@@ -487,6 +511,14 @@ async fn main() -> anyhow::Result<()> {
                                 });
                         }
                     }
+                }
+                ParseCommand::Keys { k } => {
+                    // In this stage, we only support matching all keys with "*"
+                    assert_eq!(k, "*");
+                    let values = cache.keys().collect::<Vec<_>>();
+                    sender
+                        .send(to_string(&values).expect("Serialization keys").into())
+                        .expect("the receiver drop");
                 }
                 _ => unreachable!(),
             };

@@ -64,6 +64,9 @@ pub enum ParseCommand {
         timeout: u64,
     },
     Config(ConfigArg),
+    Keys {
+        k: String,
+    },
     Echo {
         k: String,
     },
@@ -167,6 +170,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     ty if ty.eq_ignore_ascii_case("TYPE") => parse::parse_ty(k),
                     incr if incr.eq_ignore_ascii_case("INCR") => parse::parse_incr(k),
                     info if info.eq_ignore_ascii_case("INFO") => parse::parse_info(k),
+                    keys if keys.eq_ignore_ascii_case("KEYS") => parse::parse_keys(k),
                     _ => anyhow::bail!("Unexpected command: {com} with {k}"),
                 },
                 [com, args @ ..] => match com {
