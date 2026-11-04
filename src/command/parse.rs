@@ -34,7 +34,7 @@ pub fn parse_echo(k: &str) -> anyhow::Result<ParseCommand> {
 
 pub(crate) fn parse_subscribe(k: &str) -> Result<ParseCommand, anyhow::Error> {
     Ok(ParseCommand::Subscribe {
-        name: to_string(&k).context("Serialize channel name")?,
+        name: k.to_string(),
     })
 }
 

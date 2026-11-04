@@ -17,7 +17,7 @@ use tokio_util::codec::FramedRead;
 
 use crate::{
     command::{Command, ParseCommand, SetField, handler::RESP_ID},
-    db::{DataType, DbValue, Stream},
+    db::{Channel, DataType, DbValue, Stream},
     decoder::CommandDecoder,
     resp::ser::to_string,
 };
@@ -138,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
                         DataType::String(_) => sender.send("+string\r\n".into()),
                         DataType::List(_) => sender.send("+list\r\n".into()),
                         DataType::Stream(_) => sender.send("+stream\r\n".into()),
+                        DataType::Channel(_) => sender.send("+channel\r\n".into()),
                     },
                     None => sender.send("+none\r\n".into()),
                 }
@@ -520,6 +521,23 @@ async fn main() -> anyhow::Result<()> {
                         .send(to_string(&values).expect("Serialization keys").into())
                         .expect("the receiver drop");
                 }
+                ParseCommand::Subscribe { name } => match cache.entry(name.clone()) {
+                    Entry::Occupied(occupied_entry) => todo!(),
+                    Entry::Vacant(vacant_entry) => {
+                        let channel = vacant_entry.insert(DbValue {
+                            data: DataType::Channel(Default::default()),
+                            expiry: None,
+                        });
+
+                        sender
+                            .send(
+                                to_string(&("subscribe", name.as_str(), 1usize))
+                                    .expect("Serialize SUBSCRIBE response")
+                                    .into(),
+                            )
+                            .expect("the receiver drop");
+                    }
+                },
                 _ => unreachable!(),
             };
         }
