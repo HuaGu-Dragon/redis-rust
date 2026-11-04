@@ -132,6 +132,9 @@ pub enum ParseCommand {
     Info {
         k: String,
     },
+    Subscribe {
+        name: String,
+    },
 }
 
 pub struct Command {
@@ -171,6 +174,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     incr if incr.eq_ignore_ascii_case("INCR") => parse::parse_incr(k),
                     info if info.eq_ignore_ascii_case("INFO") => parse::parse_info(k),
                     keys if keys.eq_ignore_ascii_case("KEYS") => parse::parse_keys(k),
+                    sub if sub.eq_ignore_ascii_case("SUBSCRIBE") => parse::parse_subscribe(k),
                     _ => anyhow::bail!("Unexpected command: {com} with {k}"),
                 },
                 [com, args @ ..] => match com {

@@ -47,9 +47,9 @@ struct Cli {
     port: u16,
     #[arg(short, long)]
     replicaof: Option<String>,
-    #[arg(short, long, default_value = "/tmp/redis-data")]
+    #[arg(long, default_value = "/tmp/redis-data")]
     dir: PathBuf,
-    #[arg(short, long, default_value = "rdbfile")]
+    #[arg(long, default_value = "rdbfile")]
     dbfilename: PathBuf,
 }
 

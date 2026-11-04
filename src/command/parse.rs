@@ -32,6 +32,12 @@ pub fn parse_echo(k: &str) -> anyhow::Result<ParseCommand> {
     })
 }
 
+pub(crate) fn parse_subscribe(k: &str) -> Result<ParseCommand, anyhow::Error> {
+    Ok(ParseCommand::Subscribe {
+        name: to_string(&k).context("Serialize channel name")?,
+    })
+}
+
 pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     let mut args = args.iter();
 
