@@ -206,6 +206,40 @@ pub enum SetField {
     PX(usize),
 }
 
+/// Lowercase command name, as Redis prints it in error messages.
+impl Display for ParseCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            ParseCommand::Ping => "ping",
+            ParseCommand::Multi => "multi",
+            ParseCommand::Exec => "exec",
+            ParseCommand::Discard => "discard",
+            ParseCommand::ReplConf(_) => "replconf",
+            ParseCommand::Psync { .. } => "psync",
+            ParseCommand::Wait { .. } => "wait",
+            ParseCommand::Config(_) => "config",
+            ParseCommand::Keys { .. } => "keys",
+            ParseCommand::Echo { .. } => "echo",
+            ParseCommand::Get { .. } => "get",
+            ParseCommand::Set { .. } => "set",
+            ParseCommand::LPush { .. } => "lpush",
+            ParseCommand::RPush { .. } => "rpush",
+            ParseCommand::LRange { .. } => "lrange",
+            ParseCommand::LPop { .. } | ParseCommand::LPopMultiple { .. } => "lpop",
+            ParseCommand::LLen { .. } => "llen",
+            ParseCommand::Blpop { .. } => "blpop",
+            ParseCommand::Type { .. } => "type",
+            ParseCommand::Xadd { .. } => "xadd",
+            ParseCommand::Xrange { .. } => "xrange",
+            ParseCommand::Xread { .. } => "xread",
+            ParseCommand::Incr { .. } => "incr",
+            ParseCommand::Info { .. } => "info",
+            ParseCommand::Subscribe { .. } => "subscribe",
+        };
+        f.write_str(name)
+    }
+}
+
 impl ParseCommand {
     pub fn is_write(&self) -> bool {
         matches!(

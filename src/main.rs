@@ -852,6 +852,17 @@ async fn handle(
                 .await
                 .context("Send SUBSCRIBE response")?;
             writer.flush().await.context("Flush SUBSCRIBE response")?;
+        } else if !subscribed.is_empty() {
+            writer
+                .write_all(
+                    format!(
+                        "-ERR Can't execute '{com}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .context("Send error response")?;
+            writer.flush().await.context("Flush error response")?;
         } else if transaction {
             commands.push(com);
             writer
