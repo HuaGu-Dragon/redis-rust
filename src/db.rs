@@ -8,7 +8,6 @@ pub enum DataType {
     String(String),
     List(VecDeque<String>),
     Stream(Stream),
-    Channel(Channel),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,11 +119,6 @@ impl Stream {
     pub fn last_id(&self) -> StreamId {
         self.last_id
     }
-}
-
-#[derive(Default, Debug, Clone)]
-pub struct Channel {
-    pub subscribers: usize,
 }
 
 pub struct DbValue {

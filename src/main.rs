@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -17,7 +17,7 @@ use tokio_util::codec::FramedRead;
 
 use crate::{
     command::{Command, ParseCommand, SetField, handler::RESP_ID},
-    db::{Channel, DataType, DbValue, Stream},
+    db::{DataType, DbValue, Stream},
     decoder::CommandDecoder,
     resp::ser::to_string,
 };
@@ -138,7 +138,6 @@ async fn main() -> anyhow::Result<()> {
                         DataType::String(_) => sender.send("+string\r\n".into()),
                         DataType::List(_) => sender.send("+list\r\n".into()),
                         DataType::Stream(_) => sender.send("+stream\r\n".into()),
-                        DataType::Channel(_) => sender.send("+channel\r\n".into()),
                     },
                     None => sender.send("+none\r\n".into()),
                 }
@@ -521,23 +520,6 @@ async fn main() -> anyhow::Result<()> {
                         .send(to_string(&values).expect("Serialization keys").into())
                         .expect("the receiver drop");
                 }
-                ParseCommand::Subscribe { name } => match cache.entry(name.clone()) {
-                    Entry::Occupied(occupied_entry) => todo!(),
-                    Entry::Vacant(vacant_entry) => {
-                        let channel = vacant_entry.insert(DbValue {
-                            data: DataType::Channel(Default::default()),
-                            expiry: None,
-                        });
-
-                        sender
-                            .send(
-                                to_string(&("subscribe", name.as_str(), 1usize))
-                                    .expect("Serialize SUBSCRIBE response")
-                                    .into(),
-                            )
-                            .expect("the receiver drop");
-                    }
-                },
                 _ => unreachable!(),
             };
         }
@@ -767,6 +749,8 @@ async fn handle(
     let (reader, mut writer) = stream.split();
     let mut transaction = false;
     let mut commands = Vec::new();
+    // Channels this client is subscribed to; its size is the count in SUBSCRIBE replies.
+    let mut subscribed: HashSet<String> = HashSet::new();
     let mut framed = FramedRead::new(reader, CommandDecoder);
 
     while let Some(Ok((com, raw_bytes))) = framed.next().await {
@@ -856,6 +840,18 @@ async fn handle(
                     .context("Send OK response")?;
                 writer.flush().await?;
             }
+        } else if let ParseCommand::Subscribe { name } = &com {
+            // TODO: transaction
+            subscribed.insert(name.clone());
+            writer
+                .write_all(
+                    to_string(&("subscribe", name.as_str(), subscribed.len()))
+                        .context("Serialize SUBSCRIBE response")?
+                        .as_bytes(),
+                )
+                .await
+                .context("Send SUBSCRIBE response")?;
+            writer.flush().await.context("Flush SUBSCRIBE response")?;
         } else if transaction {
             commands.push(com);
             writer
