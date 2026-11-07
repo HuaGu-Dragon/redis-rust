@@ -200,6 +200,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     xadd if xadd.eq_ignore_ascii_case("XADD") => parse::parse_xadd(args),
                     xrange if xrange.eq_ignore_ascii_case("XRANGE") => parse::parse_xrange(args),
                     xread if xread.eq_ignore_ascii_case("XREAD") => parse::parse_xread(args),
+                    r#pub if r#pub.eq_ignore_ascii_case("PUBLISH") => parse::parse_publish(args),
                     _ => anyhow::bail!("Unexpected command: {com} with {args:?}"),
                 },
 

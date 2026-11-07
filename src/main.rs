@@ -530,13 +530,22 @@ async fn main() -> anyhow::Result<()> {
                 ParseCommand::Subscribe { name } => match channels.entry(name) {
                     Entry::Occupied(mut occupied_entry) => {
                         occupied_entry.get_mut().subscribers.insert(addr);
+                        sender.send("".into()).expect("the receiver drop");
                     }
                     Entry::Vacant(vacant_entry) => {
                         vacant_entry.insert(Channel {
                             subscribers: HashSet::from([addr]),
                         });
+                        sender.send("".into()).expect("the receiver drop");
                     }
                 },
+                ParseCommand::Publish { name, message } => {
+                    let len = channels.get(&name).map_or_default(|c| c.subscribers.len());
+
+                    sender
+                        .send(to_string(&len).expect("serializa").into())
+                        .expect("the receiver drop");
+                }
                 _ => unreachable!(),
             };
         }
@@ -875,8 +884,7 @@ async fn handle(
                 .await
                 .context("Send SUBSCRIBE response")?;
             writer.flush().await.context("Flush SUBSCRIBE response")?;
-            crate::command::handler::handle_request(com, &mut sender, &mut writer, addr, &state)
-                .await?;
+            crate::command::handler::process_request(com, &mut sender, addr, &state).await?;
         } else if !subscribed.is_empty() {
             channel::handle_subscribed(com, &subscribed, &mut writer).await?;
         } else if transaction {

@@ -257,3 +257,10 @@ pub fn parse_xread(args: &[&str]) -> anyhow::Result<ParseCommand> {
         ids,
     })
 }
+
+pub(crate) fn parse_publish(args: &[&str]) -> Result<ParseCommand, anyhow::Error> {
+    let name = args[0].to_string();
+    let message = args[1].to_string();
+
+    Ok(ParseCommand::Publish { name, message })
+}
