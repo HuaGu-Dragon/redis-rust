@@ -26,6 +26,12 @@ pub async fn process_request(
         ParseCommand::Blpop { timeout, .. } => handle_blpop(command, peer, timeout, sender).await,
         ParseCommand::Xread { timeout, .. } => handle_xread(command, peer, timeout, sender).await,
         ParseCommand::Wait { num, timeout } => handle_wait(num, timeout, state).await,
+        ParseCommand::Publish { name, message } => {
+            let delivered = crate::channel::publish(state, name, message).await?;
+            Ok(to_string(&delivered)
+                .context("Serialize PUBLISH response")?
+                .into())
+        }
         ParseCommand::Config(ConfigArg::Get(k)) => match k {
             dir if dir.eq_ignore_ascii_case("dir") => Ok(Cow::Owned(to_string(&[
                 "dir",

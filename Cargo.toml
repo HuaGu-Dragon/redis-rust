@@ -12,4 +12,5 @@ futures-util = "0.3.32"
 serde = { version = "1.0.228", features = ["derive"] }
 thiserror = "1.0.32"                                # error handling
 tokio = { version = "1.23.0", features = ["full"] } # async networking
+tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7.18", features = ["codec"] }

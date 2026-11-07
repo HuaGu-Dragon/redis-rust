@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -16,7 +16,7 @@ use tokio::{
 use tokio_util::codec::FramedRead;
 
 use crate::{
-    channel::Channel,
+    channel::Subscriptions,
     command::{Command, ParseCommand, SetField, handler::RESP_ID},
     db::{DataType, DbValue, Stream},
     decoder::CommandDecoder,
@@ -102,13 +102,10 @@ async fn main() -> anyhow::Result<()> {
         let mut cache = initial_cache;
         let mut blocked_list_client: HashMap<String, ListWaitQueue> = HashMap::new();
         let mut blocked_stream_client: HashMap<String, Vec<StreamWaiter>> = HashMap::new();
-        let mut channels: HashMap<String, Channel> = HashMap::new();
 
         while let Some(ty) = rx.recv().await {
             let Command {
-                inner: ty,
-                addr,
-                sender,
+                inner: ty, sender, ..
             } = ty;
             match ty {
                 ParseCommand::Incr { k } => match cache.entry(k) {
@@ -527,27 +524,6 @@ async fn main() -> anyhow::Result<()> {
                         .send(to_string(&values).expect("Serialization keys").into())
                         .expect("the receiver drop");
                 }
-                ParseCommand::Subscribe { name } => match channels.entry(name) {
-                    Entry::Occupied(mut occupied_entry) => {
-                        occupied_entry.get_mut().subscribers.insert(addr);
-                        sender.send("".into()).expect("the receiver drop");
-                    }
-                    Entry::Vacant(vacant_entry) => {
-                        vacant_entry.insert(Channel {
-                            subscribers: HashSet::from([addr]),
-                        });
-                        sender.send("".into()).expect("the receiver drop");
-                    }
-                },
-                ParseCommand::Publish { name, message } => {
-                    // FIXME: codecrafters' rust version is too old..
-                    // let len = channels.get(&name).map_or_default(|c| c.subscribers.len());
-                    let len = channels.get(&name).map_or(0, |c| c.subscribers.len());
-
-                    sender
-                        .send(to_string(&len).expect("serializa").into())
-                        .expect("the receiver drop");
-                }
                 _ => unreachable!(),
             };
         }
@@ -777,11 +753,31 @@ async fn handle(
     let (reader, mut writer) = stream.split();
     let mut transaction = false;
     let mut commands = Vec::new();
-    // Channels this client is subscribed to; its size is the count in SUBSCRIBE replies.
-    let mut subscribed: HashSet<String> = HashSet::new();
+    let mut subscribed = Subscriptions::new();
     let mut framed = FramedRead::new(reader, CommandDecoder);
 
-    while let Some(Ok((com, raw_bytes))) = framed.next().await {
+    loop {
+        let (com, raw_bytes) = tokio::select! {
+            item = framed.next() => match item {
+                Some(Ok(item)) => item,
+                _ => break,
+            },
+            Some((name, message)) = subscribed.next(), if !subscribed.is_empty() => {
+                if let Ok(message) = message {
+                    writer
+                        .write_all(
+                            to_string(&("message", name.as_str(), message.as_str()))
+                                .context("Serialize message")?
+                                .as_bytes(),
+                        )
+                        .await
+                        .context("Send published message")?;
+                    writer.flush().await.context("Flush published message")?;
+                }
+                continue;
+            }
+        };
+
         if com.is_write() || matches!(com, ParseCommand::ReplConf(command::ReplConf::GetAck)) {
             let n = raw_bytes.len();
             let _ = state.write_tx.send(raw_bytes).context("Send write command");
@@ -876,7 +872,7 @@ async fn handle(
             }
         } else if let ParseCommand::Subscribe { name } = &com {
             // TODO: transaction
-            subscribed.insert(name.clone());
+            channel::subscribe(&state, name.clone(), &mut subscribed).await?;
             writer
                 .write_all(
                     to_string(&("subscribe", name.as_str(), subscribed.len()))
@@ -886,7 +882,6 @@ async fn handle(
                 .await
                 .context("Send SUBSCRIBE response")?;
             writer.flush().await.context("Flush SUBSCRIBE response")?;
-            crate::command::handler::process_request(com, &mut sender, addr, &state).await?;
         } else if !subscribed.is_empty() {
             channel::handle_subscribed(com, &subscribed, &mut writer).await?;
         } else if transaction {
