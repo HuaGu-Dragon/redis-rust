@@ -540,7 +540,9 @@ async fn main() -> anyhow::Result<()> {
                     }
                 },
                 ParseCommand::Publish { name, message } => {
-                    let len = channels.get(&name).map_or_default(|c| c.subscribers.len());
+                    // FIXME: codecrafters' rust version is too old..
+                    // let len = channels.get(&name).map_or_default(|c| c.subscribers.len());
+                    let len = channels.get(&name).map_or(0, |c| c.subscribers.len());
 
                     sender
                         .send(to_string(&len).expect("serializa").into())
