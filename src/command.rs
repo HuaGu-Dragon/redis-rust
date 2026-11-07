@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Display};
+use std::{borrow::Cow, fmt::Display, net::SocketAddr};
 
 use serde::Deserialize;
 use tokio::sync::oneshot::Sender;
@@ -135,16 +135,25 @@ pub enum ParseCommand {
     Subscribe {
         name: String,
     },
+    Publish {
+        name: String,
+        message: String,
+    },
 }
 
 pub struct Command {
     pub inner: ParseCommand,
+    pub addr: SocketAddr,
     pub sender: Sender<Cow<'static, str>>,
 }
 
 impl Command {
-    pub fn new(inner: ParseCommand, sender: Sender<Cow<'static, str>>) -> Self {
-        Self { inner, sender }
+    pub fn new(inner: ParseCommand, addr: SocketAddr, sender: Sender<Cow<'static, str>>) -> Self {
+        Self {
+            inner,
+            addr,
+            sender,
+        }
     }
 }
 
@@ -235,6 +244,7 @@ impl Display for ParseCommand {
             ParseCommand::Incr { .. } => "incr",
             ParseCommand::Info { .. } => "info",
             ParseCommand::Subscribe { .. } => "subscribe",
+            ParseCommand::Publish { .. } => "publish",
         };
         f.write_str(name)
     }

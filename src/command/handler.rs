@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, net::SocketAddr, sync::Arc};
 
 use anyhow::Context;
 use tokio::{io::AsyncWriteExt, net::tcp::WriteHalf, sync::mpsc::Sender};
@@ -15,6 +15,7 @@ pub const RESP_ID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
 pub async fn process_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
+    peer: SocketAddr,
     state: &Arc<ServerState>,
 ) -> anyhow::Result<Cow<'static, str>> {
     match command {
@@ -22,8 +23,8 @@ pub async fn process_request(
         ParseCommand::ReplConf(_) => Ok(Cow::Borrowed("+OK\r\n")),
         ParseCommand::Echo { k } => Ok(k.into()),
         ParseCommand::Info { k } => handle_info(k).await,
-        ParseCommand::Blpop { timeout, .. } => handle_blpop(command, timeout, sender).await,
-        ParseCommand::Xread { timeout, .. } => handle_xread(command, timeout, sender).await,
+        ParseCommand::Blpop { timeout, .. } => handle_blpop(command, peer, timeout, sender).await,
+        ParseCommand::Xread { timeout, .. } => handle_xread(command, peer, timeout, sender).await,
         ParseCommand::Wait { num, timeout } => handle_wait(num, timeout, state).await,
         ParseCommand::Config(ConfigArg::Get(k)) => match k {
             dir if dir.eq_ignore_ascii_case("dir") => Ok(Cow::Owned(to_string(&[
@@ -40,7 +41,7 @@ pub async fn process_request(
             let (tx, rx) = tokio::sync::oneshot::channel();
 
             sender
-                .send(Command::new(command, tx))
+                .send(Command::new(command, peer, tx))
                 .await
                 .context("Send request")?;
 
@@ -53,9 +54,10 @@ pub async fn handle_request(
     command: ParseCommand,
     sender: &mut Sender<Command>,
     stream: &mut WriteHalf<'_>,
+    peer: SocketAddr,
     state: &Arc<ServerState>,
 ) -> anyhow::Result<()> {
-    let result = process_request(command, sender, state).await?;
+    let result = process_request(command, sender, peer, state).await?;
 
     stream
         .write_all(result.as_bytes())
@@ -85,13 +87,14 @@ async fn handle_info(k: String) -> anyhow::Result<Cow<'static, str>> {
 
 async fn handle_blpop(
     command: ParseCommand,
+    peer: SocketAddr,
     timeout: f64,
     sender: &mut Sender<Command>,
 ) -> anyhow::Result<Cow<'static, str>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
-        .send(Command::new(command, tx))
+        .send(Command::new(command, peer, tx))
         .await
         .context("Send BLPOP request")?;
 
@@ -115,13 +118,14 @@ async fn handle_blpop(
 
 async fn handle_xread(
     command: ParseCommand,
+    peer: SocketAddr,
     timeout: Option<u64>,
     sender: &mut Sender<Command>,
 ) -> anyhow::Result<Cow<'static, str>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     sender
-        .send(Command::new(command, tx))
+        .send(Command::new(command, peer, tx))
         .await
         .context("Send XREAD request")?;
 

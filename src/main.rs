@@ -16,6 +16,7 @@ use tokio::{
 use tokio_util::codec::FramedRead;
 
 use crate::{
+    channel::Channel,
     command::{Command, ParseCommand, SetField, handler::RESP_ID},
     db::{DataType, DbValue, Stream},
     decoder::CommandDecoder,
@@ -101,9 +102,14 @@ async fn main() -> anyhow::Result<()> {
         let mut cache = initial_cache;
         let mut blocked_list_client: HashMap<String, ListWaitQueue> = HashMap::new();
         let mut blocked_stream_client: HashMap<String, Vec<StreamWaiter>> = HashMap::new();
+        let mut channels: HashMap<String, Channel> = HashMap::new();
 
         while let Some(ty) = rx.recv().await {
-            let Command { inner: ty, sender } = ty;
+            let Command {
+                inner: ty,
+                addr,
+                sender,
+            } = ty;
             match ty {
                 ParseCommand::Incr { k } => match cache.entry(k) {
                     Entry::Occupied(mut occupied_entry) => match occupied_entry.get_mut().data {
@@ -521,6 +527,16 @@ async fn main() -> anyhow::Result<()> {
                         .send(to_string(&values).expect("Serialization keys").into())
                         .expect("the receiver drop");
                 }
+                ParseCommand::Subscribe { name } => match channels.entry(name) {
+                    Entry::Occupied(mut occupied_entry) => {
+                        occupied_entry.get_mut().subscribers.insert(addr);
+                    }
+                    Entry::Vacant(vacant_entry) => {
+                        vacant_entry.insert(Channel {
+                            subscribers: HashSet::from([addr]),
+                        });
+                    }
+                },
                 _ => unreachable!(),
             };
         }
@@ -813,8 +829,14 @@ async fn handle(
                     .context("Send EXEC array header")?;
 
                 for cmd in commands.drain(..) {
-                    crate::command::handler::handle_request(cmd, &mut sender, &mut writer, &state)
-                        .await?;
+                    crate::command::handler::handle_request(
+                        cmd,
+                        &mut sender,
+                        &mut writer,
+                        addr,
+                        &state,
+                    )
+                    .await?;
                 }
             } else {
                 writer
@@ -853,6 +875,8 @@ async fn handle(
                 .await
                 .context("Send SUBSCRIBE response")?;
             writer.flush().await.context("Flush SUBSCRIBE response")?;
+            crate::command::handler::handle_request(com, &mut sender, &mut writer, addr, &state)
+                .await?;
         } else if !subscribed.is_empty() {
             channel::handle_subscribed(com, &subscribed, &mut writer).await?;
         } else if transaction {
@@ -863,7 +887,8 @@ async fn handle(
                 .context("Send response")?;
             writer.flush().await?;
         } else {
-            crate::command::handler::handle_request(com, &mut sender, &mut writer, &state).await?;
+            crate::command::handler::handle_request(com, &mut sender, &mut writer, addr, &state)
+                .await?;
         }
     }
 
@@ -877,6 +902,7 @@ async fn handle_replica(
 ) -> anyhow::Result<()> {
     let buffer = reader.buffer().to_vec();
     let inner = reader.into_inner();
+    let addr = inner.peer_addr().context("get peer addr")?;
     let (inner_reader, mut inner_writer) = inner.into_split();
 
     // `FramedRead` reads from the socket before it tries to decode, so bytes already
@@ -904,7 +930,8 @@ async fn handle_replica(
         }
 
         if com.is_write() {
-            let _ = crate::command::handler::process_request(com, &mut sender, &state).await?;
+            let _ =
+                crate::command::handler::process_request(com, &mut sender, addr, &state).await?;
         }
 
         offset += raw_bytes.len();

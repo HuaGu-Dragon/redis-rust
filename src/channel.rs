@@ -1,7 +1,13 @@
+use std::net::SocketAddr;
+
 use anyhow::Context;
 use tokio::io::AsyncWriteExt;
 
 use crate::{command::ParseCommand, resp::ser::to_string};
+
+pub struct Channel {
+    pub subscribers: std::collections::HashSet<SocketAddr>,
+}
 
 pub(crate) async fn handle_subscribed(
     com: ParseCommand,
