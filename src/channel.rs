@@ -121,6 +121,7 @@ pub(crate) async fn handle_subscribed(
         }
         ParseCommand::UnSubscribe { name } => {
             subscribed.remove(&name);
+            writer.write_all(to_string(&("unsubscribe", name, subscribed.len())).context("Serialize unsubscribe")?.as_bytes()).await?;
         }
         _ => writer.write_all(format!("-ERR Can't execute '{com}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n")
                     .as_bytes(),
