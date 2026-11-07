@@ -37,6 +37,11 @@ pub(crate) fn parse_subscribe(k: &str) -> Result<ParseCommand, anyhow::Error> {
         name: k.to_string(),
     })
 }
+pub(crate) fn parse_unsubscribe(k: &str) -> Result<ParseCommand, anyhow::Error> {
+    Ok(ParseCommand::UnSubscribe {
+        name: k.to_string(),
+    })
+}
 
 pub fn parse_conf(args: &[&str]) -> anyhow::Result<ParseCommand> {
     let mut args = args.iter();

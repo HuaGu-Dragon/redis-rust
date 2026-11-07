@@ -883,7 +883,7 @@ async fn handle(
                 .context("Send SUBSCRIBE response")?;
             writer.flush().await.context("Flush SUBSCRIBE response")?;
         } else if !subscribed.is_empty() {
-            channel::handle_subscribed(com, &subscribed, &mut writer).await?;
+            channel::handle_subscribed(com, &mut subscribed, &mut writer).await?;
         } else if transaction {
             commands.push(com);
             writer

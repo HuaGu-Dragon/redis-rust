@@ -106,7 +106,7 @@ pub(crate) async fn publish(
 
 pub(crate) async fn handle_subscribed(
     com: ParseCommand,
-    _subscribed: &Subscriptions,
+    subscribed: &mut Subscriptions,
     writer: &mut tokio::net::tcp::WriteHalf<'_>,
 ) -> anyhow::Result<()> {
     match com {
@@ -118,6 +118,9 @@ pub(crate) async fn handle_subscribed(
                         .as_bytes(),
                 )
                 .await?;
+        }
+        ParseCommand::UnSubscribe { name } => {
+            subscribed.remove(&name);
         }
         _ => writer.write_all(format!("-ERR Can't execute '{com}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n")
                     .as_bytes(),

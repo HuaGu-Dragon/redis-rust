@@ -135,6 +135,9 @@ pub enum ParseCommand {
     Subscribe {
         name: String,
     },
+    UnSubscribe {
+        name: String,
+    },
     Publish {
         name: String,
         message: String,
@@ -184,6 +187,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     info if info.eq_ignore_ascii_case("INFO") => parse::parse_info(k),
                     keys if keys.eq_ignore_ascii_case("KEYS") => parse::parse_keys(k),
                     sub if sub.eq_ignore_ascii_case("SUBSCRIBE") => parse::parse_subscribe(k),
+                    uns if uns.eq_ignore_ascii_case("UNSUBSCRIBE") => parse::parse_unsubscribe(k),
                     _ => anyhow::bail!("Unexpected command: {com} with {k}"),
                 },
                 [com, args @ ..] => match com {
@@ -245,6 +249,7 @@ impl Display for ParseCommand {
             ParseCommand::Incr { .. } => "incr",
             ParseCommand::Info { .. } => "info",
             ParseCommand::Subscribe { .. } => "subscribe",
+            ParseCommand::UnSubscribe { .. } => "unsubscribe",
             ParseCommand::Publish { .. } => "publish",
         };
         f.write_str(name)
