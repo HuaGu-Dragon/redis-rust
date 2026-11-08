@@ -18,7 +18,7 @@ use tokio_util::codec::FramedRead;
 use crate::{
     channel::Subscriptions,
     command::{Command, ParseCommand, SetField, handler::RESP_ID},
-    db::{DataType, DbValue, Stream},
+    db::{DataType, DbValue, Stream, ZSet},
     decoder::CommandDecoder,
     resp::ser::to_string,
 };
@@ -142,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
                         DataType::String(_) => sender.send("+string\r\n".into()),
                         DataType::List(_) => sender.send("+list\r\n".into()),
                         DataType::Stream(_) => sender.send("+stream\r\n".into()),
+                        DataType::SortedSet(_) => sender.send("+zset\r\n".into()),
                     },
                     None => sender.send("+none\r\n".into()),
                 }
@@ -524,6 +525,32 @@ async fn main() -> anyhow::Result<()> {
                         .send(to_string(&values).expect("Serialization keys").into())
                         .expect("the receiver drop");
                 }
+                ParseCommand::ZADD { k, score, member } => match cache.entry(k) {
+                    Entry::Occupied(mut occupied_entry) => {
+                        match &mut occupied_entry.get_mut().data {
+                            DataType::String(_) => todo!(),
+                            DataType::List(_) => todo!(),
+                            DataType::Stream(_) => todo!(),
+                            DataType::SortedSet(zset) => {
+                                zset.insert(score, member);
+                            }
+                        }
+
+                        sender
+                            .send(to_string(&1).expect("Serialization keys").into())
+                            .expect("the receiver drop");
+                    }
+                    Entry::Vacant(vacant_entry) => {
+                        vacant_entry.insert(DbValue {
+                            data: DataType::SortedSet(ZSet::from((score, member))),
+                            expiry: None,
+                        });
+
+                        sender
+                            .send(to_string(&1).expect("Serialization keys").into())
+                            .expect("the receiver drop");
+                    }
+                },
                 _ => unreachable!(),
             };
         }

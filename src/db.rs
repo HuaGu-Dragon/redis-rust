@@ -8,6 +8,7 @@ pub enum DataType {
     String(String),
     List(VecDeque<String>),
     Stream(Stream),
+    SortedSet(ZSet),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,6 +125,37 @@ impl Stream {
 pub struct DbValue {
     pub data: DataType,
     pub expiry: Option<Instant>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ZSet {
+    pub entries: BTreeMap<String, f64>,
+    pub sorted: Vec<(f64, String)>,
+}
+
+impl ZSet {
+    pub fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            sorted: vec![],
+        }
+    }
+
+    pub fn insert(&mut self, score: f64, member: String) {
+        self.entries.insert(member.clone(), score);
+
+        self.sorted.push((score, member));
+        self.sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    }
+}
+
+impl From<(f64, String)> for ZSet {
+    fn from(value: (f64, String)) -> Self {
+        Self {
+            entries: BTreeMap::from([(value.1.clone(), value.0)]),
+            sorted: vec![value],
+        }
+    }
 }
 
 #[test]

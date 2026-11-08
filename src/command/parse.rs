@@ -269,3 +269,17 @@ pub(crate) fn parse_publish(args: &[&str]) -> Result<ParseCommand, anyhow::Error
 
     Ok(ParseCommand::Publish { name, message })
 }
+
+pub(crate) fn parse_zadd(args: &[&str]) -> Result<ParseCommand, anyhow::Error> {
+    let mut args = args.iter();
+
+    let k = args.next().context("Parse key")?.to_string();
+    let score = args
+        .next()
+        .context("Parse score")?
+        .parse()
+        .context("Parse score to f64")?;
+    let member = args.next().context("Parse member")?.to_string();
+
+    Ok(ParseCommand::ZADD { k, score, member })
+}

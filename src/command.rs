@@ -142,6 +142,11 @@ pub enum ParseCommand {
         name: String,
         message: String,
     },
+    ZADD {
+        k: String,
+        score: f64,
+        member: String,
+    },
 }
 
 pub struct Command {
@@ -205,6 +210,7 @@ impl TryFrom<Ty<'_>> for ParseCommand {
                     xrange if xrange.eq_ignore_ascii_case("XRANGE") => parse::parse_xrange(args),
                     xread if xread.eq_ignore_ascii_case("XREAD") => parse::parse_xread(args),
                     r#pub if r#pub.eq_ignore_ascii_case("PUBLISH") => parse::parse_publish(args),
+                    zadd if zadd.eq_ignore_ascii_case("ZADD") => parse::parse_zadd(args),
                     _ => anyhow::bail!("Unexpected command: {com} with {args:?}"),
                 },
 
@@ -251,6 +257,7 @@ impl Display for ParseCommand {
             ParseCommand::Subscribe { .. } => "subscribe",
             ParseCommand::UnSubscribe { .. } => "unsubscribe",
             ParseCommand::Publish { .. } => "publish",
+            ParseCommand::ZADD { .. } => "zadd",
         };
         f.write_str(name)
     }
