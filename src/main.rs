@@ -537,7 +537,7 @@ async fn main() -> anyhow::Result<()> {
                         }
 
                         sender
-                            .send(to_string(&1).expect("Serialization keys").into())
+                            .send(to_string(&1usize).expect("Serialization keys").into())
                             .expect("the receiver drop");
                     }
                     Entry::Vacant(vacant_entry) => {
@@ -547,7 +547,7 @@ async fn main() -> anyhow::Result<()> {
                         });
 
                         sender
-                            .send(to_string(&1).expect("Serialization keys").into())
+                            .send(to_string(&1usize).expect("Serialization keys").into())
                             .expect("the receiver drop");
                     }
                 },
